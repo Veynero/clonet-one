@@ -1,0 +1,14 @@
+# Dependencies & build output
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Large bundled binaries (download from Releases / place locally before building)
+src-tauri/cores/*.exe
+src-tauri/cores/*.dll
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

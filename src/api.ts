@@ -1,0 +1,192 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  DiscoveredApp,
+  ServerProfile,
+  SplitTunnelConfig,
+  SubscriptionInfo,
+  VpnStatus,
+} from "./types";
+
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+const DEMO_SUBSCRIPTION: SubscriptionInfo = {
+  url: "https://example.invalid/incy/s/demo",
+  title: "Clonet.vpn",
+  is_active: true,
+  is_unlimited: true,
+  expire_timestamp: null,
+  expire_label: "бессрочно",
+  upload_bytes: 0,
+  download_bytes: 0,
+  total_bytes: 0,
+  devices_used: 4,
+  devices_limit: 4,
+  update_interval_hours: 12,
+  hwid: "demo-win-hwid-preview",
+  servers: [
+    {
+      id: "demo-awg-1",
+      name: "AmneziaWG · Основной",
+      country: "Основной",
+      protocol: "amneziawg",
+      address: "0.0.0.0",
+      port: 51820,
+      raw: "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nJc = 4\nJmin = 40\nJmax = 70\n",
+    },
+    {
+      id: "demo-vless-1",
+      name: "Нидерланды · VLESS",
+      country: "Нидерланды",
+      protocol: "vless",
+      address: "nl.example.invalid",
+      port: 443,
+      raw: "vless://00000000-0000-0000-0000-000000000000@nl.example.invalid:443?security=reality#NL",
+    },
+  ],
+  raw_amnezia_configs: [
+    {
+      name: "AmneziaWG · Основной",
+      content:
+        "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nDNS = 1.1.1.1\nJc = 4\nJmin = 40\nJmax = 70\n",
+    },
+  ],
+  fetched_at: Date.now(),
+};
+
+export async function getHwid(): Promise<string> {
+  if (!isTauri()) return "demo-win-hwid-preview";
+  return invoke<string>("get_hwid");
+}
+
+export async function loadSavedSubscription(): Promise<SubscriptionInfo | null> {
+  if (!isTauri()) return DEMO_SUBSCRIPTION;
+  return invoke<SubscriptionInfo | null>("load_saved_subscription");
+}
+
+export async function fetchSubscription(url: string): Promise<SubscriptionInfo> {
+  if (!isTauri()) {
+    await new Promise((r) => setTimeout(r, 500));
+    return { ...DEMO_SUBSCRIPTION, url };
+  }
+  return invoke<SubscriptionInfo>("fetch_subscription", { url });
+}
+
+export async function importManualConfig(
+  content: string,
+  title?: string
+): Promise<SubscriptionInfo> {
+  if (!isTauri()) {
+    await new Promise((r) => setTimeout(r, 300));
+    return { ...DEMO_SUBSCRIPTION };
+  }
+  return invoke<SubscriptionInfo>("import_manual_config", {
+    content,
+    title: title ?? null,
+  });
+}
+
+export async function clearSubscription(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("clear_subscription");
+}
+
+export async function getVpnStatus(): Promise<VpnStatus> {
+  if (!isTauri()) {
+    return {
+      state: "disconnected",
+      active_server_id: null,
+      active_server_name: null,
+      active_protocol: null,
+      message: null,
+    };
+  }
+  return invoke<VpnStatus>("get_vpn_status");
+}
+
+export async function connectVpn(
+  server: ServerProfile,
+  splitTunnel: SplitTunnelConfig
+): Promise<VpnStatus> {
+  if (!isTauri()) {
+    await new Promise((r) => setTimeout(r, 700));
+    return {
+      state: "connected",
+      active_server_id: server.id,
+      active_server_name: server.name,
+      active_protocol: server.protocol,
+      message: "Демо-режим (в окне браузера без ядра)",
+    };
+  }
+  return invoke<VpnStatus>("connect_vpn", { server, splitTunnel });
+}
+
+export async function discoverApps(): Promise<DiscoveredApp[]> {
+  if (!isTauri()) {
+    return [
+      {
+        label: "Vivaldi",
+        name: "vivaldi.exe",
+        path: "C:\\Users\\User\\AppData\\Local\\Vivaldi\\Application\\vivaldi.exe",
+        running: true,
+      },
+      {
+        label: "Discord",
+        name: "Discord.exe",
+        path: "C:\\Users\\User\\AppData\\Local\\Discord\\app-1.0.9163\\Discord.exe",
+        running: true,
+      },
+      {
+        label: "Steam",
+        name: "steam.exe",
+        path: "C:\\Program Files (x86)\\Steam\\steam.exe",
+        running: false,
+      },
+    ];
+  }
+  return invoke<DiscoveredApp[]>("discover_apps");
+}
+
+export async function disconnectVpn(): Promise<VpnStatus> {
+  if (!isTauri()) {
+    await new Promise((r) => setTimeout(r, 300));
+    return {
+      state: "disconnected",
+      active_server_id: null,
+      active_server_name: null,
+      active_protocol: null,
+      message: null,
+    };
+  }
+  return invoke<VpnStatus>("disconnect_vpn");
+}
+
+export async function onVpnStatusChanged(
+  cb: (status: VpnStatus) => void
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<VpnStatus>("vpn-status-changed", (event) => cb(event.payload));
+}
+
+export async function pingActiveTunnel(): Promise<number | null> {
+  if (!isTauri()) {
+    return null;
+  }
+  return invoke<number | null>("ping_active_tunnel");
+}
+
+export async function quitApp(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("quit_app");
+}
+
+export async function openSupportUrl(): Promise<void> {
+  const url = "https://t.me/veynero";
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}

@@ -1,0 +1,67 @@
+export type ProtocolType = "vless" | "amneziawg" | "unknown";
+
+export interface ServerProfile {
+  id: string;
+  name: string;
+  country: string;
+  protocol: ProtocolType;
+  address: string;
+  port: number;
+  raw: string;
+}
+
+export interface SubscriptionInfo {
+  url: string;
+  title: string;
+  is_active: boolean;
+  is_unlimited: boolean;
+  expire_timestamp: number | null;
+  expire_label: string;
+  upload_bytes: number;
+  download_bytes: number;
+  total_bytes: number;
+  devices_used: number | null;
+  devices_limit: number | null;
+  update_interval_hours: number | null;
+  hwid: string;
+  servers: ServerProfile[];
+  raw_amnezia_configs: { name: string; content: string }[];
+  fetched_at: number;
+}
+
+export type ConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "disconnecting"
+  | "error";
+
+export type SplitTunnelMode = "bypass" | "only_proxy";
+export type AppMatchMode = "path" | "name";
+
+export interface AppRule {
+  name: string;
+  path: string;
+  match_mode: AppMatchMode;
+}
+
+export interface SplitTunnelConfig {
+  enabled: boolean;
+  mode: SplitTunnelMode;
+  apps: AppRule[];
+}
+
+export interface DiscoveredApp {
+  label: string;
+  name: string;
+  path: string;
+  running: boolean;
+}
+
+export interface VpnStatus {
+  state: ConnectionState;
+  active_server_id: string | null;
+  active_server_name: string | null;
+  active_protocol: ProtocolType | null;
+  message: string | null;
+}
