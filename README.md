@@ -2,67 +2,87 @@
 
 **Multiple protocols. One client.**
 
-Бесплатный open-source VPN-клиент для Windows на **Tauri 2 + Rust + React/TypeScript** с поддержкой **VLESS (TUN)** и **AmneziaWG** в одном приложении.
+Бесплатный VPN-клиент для Windows с открытым исходным кодом. Добавьте свою подписку или отдельный ключ и выбирайте между **VLESS** и **AmneziaWG** в одном списке локаций.
 
-Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScript**, supporting **VLESS (TUN)** and **AmneziaWG** in one focused app.
+[Скачать для Windows · Releases](https://github.com/Veynero/clonet-one/releases) · [English](#english) · [Сборка / Build](#build) · [MIT](LICENSE)
 
-*Powered by [clonet.vpn](https://t.me/veynero) · Created by Veynero*
+## Быстрый старт
 
----
+1. Откройте [Releases](https://github.com/Veynero/clonet-one/releases) и скачайте установщик Windows из раздела **Assets**. Для установки приложения и фоновой службы **Clonet One Service** нужны права администратора.
+2. Нажмите **Добавить подключение**. Вставьте HTTPS-ссылку на подписку, ключ `vless://`, `amneziawg://` или `awg://`. Для файла AmneziaWG нажмите **Выбрать .conf файл**.
+3. На главном экране выберите локацию и нажмите кнопку питания. Дождитесь статуса **Подключено**.
 
-## Возможности (RU)
+Для подключения понадобится доступ к своему серверу или конфигурация от провайдера. Если ключ `vpn://` не импортируется, запросите у провайдера файл AmneziaWG `.conf`.
 
-- **Два протокола в одном клиенте:** `VLESS` (Reality / TLS / WS / gRPC / HTTPUpgrade через `sing-box` TUN) и `AmneziaWG` (`amneziawg://` URI и `.conf` со всеми параметрами обфускации `Jc`, `S1–S4`, `H1–H4`).
-- **Умный импорт («Добавить подключение»):** автоматически распознаёт HTTPS-подписки, `vless://`, `amneziawg://`, `awg://`, `vpn://` и `.conf` файлы.
-- **Раздельное туннелирование по приложениям (VLESS TUN):**
-  - Два режима: **`Через VPN`** (только выбранные приложения идут через VPN) и **`В обход VPN`** (выбранные идут напрямую).
-  - **Отдельный сохранённый список** приложений для каждого режима.
-  - **Мгновенный поиск по компьютеру:** запущенные процессы и установленные программы из реестра Windows (`App Paths` / `Uninstall`), сопоставление по полному пути (`process_path`) или по имени файла (`process_name`).
-  - Защита от редактирования во время активного туннеля.
-- **Фоновая служба `Clonet One Service`:** запуск туннелей без постоянных запросов UAC и всплывающих окон консоли.
-- **Честный пинг:** 3 реальных HTTP-замера (`generate_204`) через активный VPN-туннель с расчётом медианы (без фейкового пинга до входного узла каскада).
-- **Адаптивный интерфейс:** компактный режим (`500×760`) и широкий двухколоночный режим на десктопных мониторах (`>= 820px`).
+## Правила для приложений
 
-## Features (EN)
+В версии 0.2.0 раздельное туннелирование доступно **только для VLESS в режиме TUN**. Отключите VPN, откройте **Правила** и найдите приложение по названию. Для каждого режима сохраняется свой список.
 
-- **Two protocols in one client:** `VLESS` (`sing-box` TUN) and `AmneziaWG` (`amneziawg://` URI & `.conf` with obfuscation params).
-- **Smart auto-detect import:** HTTPS subscriptions, `vless://`, `amneziawg://`, `awg://`, `vpn://`, and `.conf` files.
-- **Per-app split tunneling (VLESS TUN):** separate saved app lists for **`Only through VPN`** and **`Bypass VPN`**, instant Windows app discovery, match by full path (`process_path`) or filename (`process_name`).
-- **Background Windows service (`Clonet One Service`):** zero UAC prompts on connect, no console flashes, single-instance app behavior.
-- **Honest tunnel ping:** 3-sample median HTTP `generate_204` RTT measured strictly through the active tunnel.
-- **Responsive layout:** compact (`500×760`) and wide two-column desktop mode (`>= 820px`).
+| Режим | Выбранные приложения | Остальные приложения |
+| --- | --- | --- |
+| Через VPN | Через VPN | Напрямую |
+| В обход VPN | Напрямую | Через VPN |
 
----
+Например, чтобы только браузер использовал VPN, выберите **Через VPN**, добавьте браузер и подключитесь к локации VLESS.
 
-## Установка / Download
+## Задержка и данные устройства
 
-Скачайте `Clonet-One-Setup.exe` со страницы [Releases](https://github.com/Veynero/clonet-one/releases) и запустите установщик. Он автоматически установит приложение и фоновую службу `Clonet One Service`.
+- **Пинг** доступен при активном подключении. Клиент делает три HTTP-запроса к `www.gstatic.com/generate_204` и показывает время отклика по успешным попыткам. При раздельном туннелировании запросы самого клиента могут идти напрямую. Значение не подтверждает маршрут конкретного приложения.
+- При загрузке и обновлении подписки её сервер получает идентификатор устройства (`x-hwid`), ОС, её версию и имя компьютера Windows (`x-device-model`). Используйте ссылки доверенных провайдеров.
+- Перед публикацией отчёта об ошибке скройте ссылки подписок, ключи, QR-коды и идентификаторы устройств.
 
-## Архитектура / Architecture
+## English
 
-- **UI:** React 18 + TypeScript + Vite
-- **Desktop shell:** Tauri 2 + Rust (`single-instance`, системный трей)
-- **Background service:** `clonet-service.exe` (Rust + `windows-service`, слушает только `127.0.0.1:47892`)
-- **Tunnel cores:** `sing-box.exe` (VLESS TUN + маршрутизация по приложениям) и `amneziawg.exe` + `wintun.dll` (AmneziaWG)
+Clonet One is a free, open-source Windows VPN client. Bring your own subscription or server configuration and select **VLESS** or **AmneziaWG** from one location list.
 
-## Сборка из исходников / Build from source
+1. Download the Windows installer under **Assets** on the [Releases page](https://github.com/Veynero/clonet-one/releases). Installing the app and **Clonet One Service** requires administrator privileges.
+2. Select **Добавить подключение** (Add connection). Paste an HTTPS subscription URL, a `vless://`, `amneziawg://` or `awg://` link, or import an AmneziaWG `.conf` file. If a `vpn://` key fails to import, ask your provider for a `.conf` file.
+3. Choose a location on the home screen and press the power button.
 
-Перед сборкой поместите бинарники ядер (`sing-box.exe`, `amneziawg.exe`, `wintun.dll`) и собранный `clonet-service.exe` в `src-tauri/cores/`.
+**Per-app routing** is available for **VLESS TUN only** in 0.2.0. Disconnect before editing **Правила** (Rules). Each mode keeps a separate list.
+
+| Mode | Selected apps | Other apps |
+| --- | --- | --- |
+| Через VPN | VPN | Direct |
+| В обход VPN | Direct | VPN |
+
+**Latency** uses successful responses from three HTTP requests to `www.gstatic.com/generate_204` while connected. With split tunneling, the client’s requests may take a direct route.
+
+**Privacy.** Subscription requests send the provider a device identifier, OS name and version, and Windows computer name. Remove credentials, subscription URLs, QR codes and device identifiers from bug reports.
+
+## Build
+
+Windows · Tauri 2 · Rust · React 18 · TypeScript · Vite
+
+1. Установите Node.js с npm и [зависимости Tauri для Windows](https://v2.tauri.app/start/prerequisites/). / Install Node.js with npm and the Windows prerequisites for Tauri.
+2. Создайте `src-tauri/cores/` и поместите туда бинарные файлы для Windows. / Create `src-tauri/cores/` and supply the Windows binaries.
+
+| File | Role |
+| --- | --- |
+| `sing-box.exe` | VLESS TUN and per-app routing |
+| `amneziawg.exe`, `wintun.dll` | AmneziaWG |
+
+3. Из корня репозитория соберите службу, затем установщик. / From the repository root, build the service and package the installer.
 
 ```powershell
-npm.cmd install
-npm.cmd run tauri dev                  # dev mode
-npm.cmd run tauri build -- --bundles nsis   # Windows NSIS installer
+npm.cmd ci
+cargo build --manifest-path src-tauri/Cargo.toml --release --bin clonet-service
+Copy-Item src-tauri/target/release/clonet-service.exe src-tauri/cores/ -Force
+npm.cmd run tauri build -- --bundles nsis
 ```
+
+Режим разработки / Development mode — `npm.cmd run tauri dev`.
 
 ## Roadmap
 
-- Единый роутер для **AmneziaWG** (`sing-box` + userspace `amneziawg-go`) — раздельное туннелирование для обоих протоколов.
-- Правила маршрутизации по доменам и RU-сервисам.
-- Настоящие иконки `.exe` в поиске приложений и сканирование ярлыков меню «Пуск».
-- Вход в один клик через Telegram для пользователей `clonet.vpn`.
-- Android-клиент.
+- Раздельное туннелирование AmneziaWG / Per-app routing for AmneziaWG
+- Правила по доменам и российским сервисам / Domain and regional routing rules
+- Иконки приложений и поиск в меню «Пуск» / App icons and Start menu search
+- Вход через Telegram для clonet.vpn / Telegram sign-in for clonet.vpn
+- Android
 
 ## License
 
-[MIT](LICENSE) © 2026 Veynero
+Clonet One · [MIT](LICENSE) © 2026 [Veynero](https://github.com/Veynero) · Powered by [clonet.vpn](https://t.me/veynero)
+
+Third-party binaries retain their respective licenses.
