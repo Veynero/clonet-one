@@ -65,3 +65,14 @@ export interface VpnStatus {
   active_protocol: ProtocolType | null;
   message: string | null;
 }
+
+export interface TrafficSample {
+  rx_bytes: number;
+  tx_bytes: number;
+  adapter_found: boolean;
+}
+
+export interface LogLine {
+  source: string;
+  text: string;
+}

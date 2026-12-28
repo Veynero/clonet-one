@@ -1,5 +1,7 @@
 mod apps;
 mod hwid;
+mod logs;
+mod netstats;
 mod singbox_config;
 mod subscription;
 mod vpn;
@@ -205,6 +207,21 @@ async fn ping_active_tunnel(vpn: State<'_, VpnManager>) -> Result<Option<u32>, S
     Ok(Some(median))
 }
 
+/// Cumulative RX/TX counters of Clonet's virtual adapters (real tunnel traffic).
+#[tauri::command]
+fn get_traffic() -> netstats::TrafficSample {
+    netstats::read_vpn_traffic()
+}
+
+/// Tail of every core's log file (unmasked; the UI masks keys and IPs).
+#[tauri::command]
+async fn read_logs(app: AppHandle) -> Result<Vec<logs::LogLine>, String> {
+    let dir = data_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || logs::read_logs(&dir))
+        .await
+        .map_err(|e| format!("Ошибка чтения журнала: {e}"))
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle, vpn: State<VpnManager>) {
     let _ = vpn.disconnect();
@@ -304,6 +321,8 @@ pub fn run() {
             disconnect_vpn,
             discover_apps,
             ping_active_tunnel,
+            get_traffic,
+            read_logs,
             quit_app,
             open_external_url
         ])

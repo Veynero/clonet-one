@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -21,14 +21,23 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const SERVICE_NAME: &str = "ClonetVpnService";
 const SERVICE_ADDR: &str = "127.0.0.1:47892";
 const AWG_TUNNEL_NAME: &str = "clonet-awg";
+const AWG_SOCKS_ADDR: &str = "127.0.0.1:47895";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum ServiceRequest {
     Ping,
     Status,
-    ConnectVless { config_json: String },
-    ConnectAwg { conf_text: String },
+    ConnectVless {
+        config_json: String,
+    },
+    ConnectAwg {
+        conf_text: String,
+    },
+    ConnectAwgRouter {
+        wireproxy_conf: String,
+        singbox_config_json: String,
+    },
     Disconnect,
 }
 
@@ -69,6 +78,7 @@ impl ServiceResponse {
 
 struct DaemonState {
     singbox_child: Option<Child>,
+    awg_proxy_child: Option<Child>,
     active_protocol: Option<String>,
     cores_dir: PathBuf,
     runtime_dir: PathBuf,
@@ -81,6 +91,7 @@ impl DaemonState {
         let _ = fs::create_dir_all(&runtime_dir);
         Self {
             singbox_child: None,
+            awg_proxy_child: None,
             active_protocol: None,
             cores_dir,
             runtime_dir,
@@ -103,6 +114,24 @@ impl DaemonState {
                     (true, Some("vless".to_string()))
                 }
             }
+            Some("amneziawg_router") => {
+                let sb_alive = if let Some(child) = self.singbox_child.as_mut() {
+                    matches!(child.try_wait(), Ok(None))
+                } else {
+                    false
+                };
+                let wp_alive = if let Some(child) = self.awg_proxy_child.as_mut() {
+                    matches!(child.try_wait(), Ok(None))
+                } else {
+                    false
+                };
+                if !sb_alive || !wp_alive {
+                    self.disconnect();
+                    (false, None)
+                } else {
+                    (true, Some("amneziawg".to_string()))
+                }
+            }
             Some("amneziawg") => {
                 if is_windows_service_running(&format!("AmneziaWGTunnel${AWG_TUNNEL_NAME}")) {
                     (true, Some("amneziawg".to_string()))
@@ -120,12 +149,22 @@ impl DaemonState {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Clean up any stray sing-box or AWG tunnel service
+        if let Some(mut child) = self.awg_proxy_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // Clean up any stray sing-box, awg-wireproxy, or AWG tunnel service
         #[cfg(target_os = "windows")]
         {
             if is_process_running("sing-box.exe") {
                 let mut cmd = Command::new("taskkill");
                 cmd.args(["/F", "/IM", "sing-box.exe"])
+                    .creation_flags(CREATE_NO_WINDOW);
+                let _ = cmd.status();
+            }
+            if is_process_running("awg-wireproxy.exe") {
+                let mut cmd = Command::new("taskkill");
+                cmd.args(["/F", "/IM", "awg-wireproxy.exe"])
                     .creation_flags(CREATE_NO_WINDOW);
                 let _ = cmd.status();
             }
@@ -281,6 +320,170 @@ impl DaemonState {
 
         ServiceResponse::err("Служба туннеля AmneziaWG не перешла в состояние RUNNING")
     }
+
+    fn connect_awg_router(
+        &mut self,
+        wireproxy_conf: &str,
+        singbox_config_json: &str,
+    ) -> ServiceResponse {
+        self.disconnect();
+
+        let wireproxy = self.cores_dir.join("awg-wireproxy.exe");
+        if !wireproxy.exists() {
+            return ServiceResponse::err(format!(
+                "Не найдено ядро awg-wireproxy.exe в {}",
+                self.cores_dir.display()
+            ));
+        }
+        let singbox = self.cores_dir.join("sing-box.exe");
+        if !singbox.exists() {
+            return ServiceResponse::err(format!(
+                "Не найдено ядро sing-box.exe в {}",
+                self.cores_dir.display()
+            ));
+        }
+        if let Err(e) = fs::create_dir_all(&self.runtime_dir) {
+            return ServiceResponse::err(format!("Не удалось создать рабочую папку сервиса: {e}"));
+        }
+
+        let wp_cfg_path = self.runtime_dir.join("awg-wireproxy.conf");
+        let wp_log_path = self.runtime_dir.join("awg-wireproxy.log");
+        let sb_cfg_path = self.runtime_dir.join("singbox-awg-config.json");
+        let sb_out_log = self.runtime_dir.join("singbox-awg-out.log");
+        let sb_err_log = self.runtime_dir.join("singbox-awg-err.log");
+
+        if let Err(e) = fs::write(&wp_cfg_path, wireproxy_conf) {
+            return ServiceResponse::err(format!(
+                "Не удалось записать awg-wireproxy.conf: {e}"
+            ));
+        }
+        if let Err(e) = fs::write(&sb_cfg_path, singbox_config_json) {
+            return ServiceResponse::err(format!(
+                "Не удалось записать singbox-config.json: {e}"
+            ));
+        }
+
+        let wp_out = File::create(&wp_log_path).ok();
+        let wp_err = wp_out.as_ref().and_then(|f| f.try_clone().ok());
+
+        let mut wp_cmd = Command::new(&wireproxy);
+        wp_cmd
+            .args(["-c"])
+            .arg(&wp_cfg_path)
+            .current_dir(&self.cores_dir);
+        #[cfg(target_os = "windows")]
+        wp_cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Some(f) = wp_out {
+            wp_cmd.stdout(Stdio::from(f));
+        } else {
+            wp_cmd.stdout(Stdio::null());
+        }
+        if let Some(f) = wp_err {
+            wp_cmd.stderr(Stdio::from(f));
+        } else {
+            wp_cmd.stderr(Stdio::null());
+        }
+
+        let mut wp_child = match wp_cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                return ServiceResponse::err(format!(
+                    "Не удалось запустить awg-wireproxy.exe: {e}"
+                ))
+            }
+        };
+
+        // Wait briefly for awg-wireproxy to bind its local SOCKS5 port
+        let socks_addr: SocketAddr = AWG_SOCKS_ADDR.parse().unwrap();
+        let mut socks_ready = false;
+        for _ in 0..20 {
+            if let Ok(Some(_)) = wp_child.try_wait() {
+                let msg = read_tail_error(
+                    &wp_log_path,
+                    &wp_log_path,
+                    "awg-wireproxy.exe завершился сразу после запуска",
+                );
+                return ServiceResponse::err(msg);
+            }
+            if TcpStream::connect_timeout(&socks_addr, Duration::from_millis(100)).is_ok() {
+                socks_ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+
+        if !socks_ready {
+            let _ = wp_child.kill();
+            let _ = wp_child.wait();
+            let msg = read_tail_error(
+                &wp_log_path,
+                &wp_log_path,
+                "awg-wireproxy.exe не открыл локальный SOCKS5-порт",
+            );
+            return ServiceResponse::err(msg);
+        }
+
+        let sb_out_file = File::create(&sb_out_log).ok();
+        let sb_err_file = File::create(&sb_err_log).ok();
+
+        let mut sb_cmd = Command::new(&singbox);
+        sb_cmd
+            .args(["run", "-c"])
+            .arg(&sb_cfg_path)
+            .current_dir(&self.cores_dir);
+        #[cfg(target_os = "windows")]
+        sb_cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Some(f) = sb_out_file {
+            sb_cmd.stdout(Stdio::from(f));
+        } else {
+            sb_cmd.stdout(Stdio::null());
+        }
+        if let Some(f) = sb_err_file {
+            sb_cmd.stderr(Stdio::from(f));
+        } else {
+            sb_cmd.stderr(Stdio::null());
+        }
+
+        let mut sb_child = match sb_cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = wp_child.kill();
+                let _ = wp_child.wait();
+                return ServiceResponse::err(format!("Не удалось запустить sing-box.exe: {e}"));
+            }
+        };
+
+        std::thread::sleep(Duration::from_millis(650));
+        match sb_child.try_wait() {
+            Ok(None) => {
+                self.awg_proxy_child = Some(wp_child);
+                self.singbox_child = Some(sb_child);
+                self.active_protocol = Some("amneziawg_router".to_string());
+                let mut resp = ServiceResponse::ok();
+                resp.running = Some(true);
+                resp.active_protocol = Some("amneziawg".to_string());
+                resp.message = Some("TUN-роутер активен · AmneziaWG".to_string());
+                resp
+            }
+            Ok(Some(_)) => {
+                let _ = wp_child.kill();
+                let _ = wp_child.wait();
+                let msg = read_tail_error(
+                    &sb_err_log,
+                    &sb_out_log,
+                    "sing-box.exe завершился сразу после запуска",
+                );
+                ServiceResponse::err(msg)
+            }
+            Err(e) => {
+                let _ = wp_child.kill();
+                let _ = wp_child.wait();
+                ServiceResponse::err(format!("Ошибка проверки sing-box.exe: {e}"))
+            }
+        }
+    }
 }
 
 fn detect_cores_dir() -> PathBuf {
@@ -413,6 +616,13 @@ fn handle_client(stream: TcpStream, state: &Arc<Mutex<DaemonState>>) {
         Ok(ServiceRequest::ConnectAwg { conf_text }) => {
             let mut st = state.lock().unwrap();
             st.connect_awg(&conf_text)
+        }
+        Ok(ServiceRequest::ConnectAwgRouter {
+            wireproxy_conf,
+            singbox_config_json,
+        }) => {
+            let mut st = state.lock().unwrap();
+            st.connect_awg_router(&wireproxy_conf, &singbox_config_json)
         }
         Ok(ServiceRequest::Disconnect) => {
             let mut st = state.lock().unwrap();

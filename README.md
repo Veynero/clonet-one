@@ -13,24 +13,25 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 ## Возможности (RU)
 
 - **Два протокола в одном клиенте:** `VLESS` (Reality / TLS / WS / gRPC / HTTPUpgrade через `sing-box` TUN) и `AmneziaWG` (`amneziawg://` URI и `.conf` со всеми параметрами обфускации `Jc`, `S1–S4`, `H1–H4`).
-- **Умный импорт («Добавить подключение»):** автоматически распознаёт HTTPS-подписки, `vless://`, `amneziawg://`, `awg://`, `vpn://` и `.conf` файлы.
-- **Раздельное туннелирование по приложениям (VLESS TUN):**
-  - Два режима: **`Через VPN`** (только выбранные приложения идут через VPN) и **`В обход VPN`** (выбранные идут напрямую).
-  - **Отдельный сохранённый список** приложений для каждого режима.
-  - **Мгновенный поиск по компьютеру:** запущенные процессы и установленные программы из реестра Windows (`App Paths` / `Uninstall`), сопоставление по полному пути (`process_path`) или по имени файла (`process_name`).
-  - Защита от редактирования во время активного туннеля.
+- **Раздельное туннелирование для обоих протоколов (VLESS + AmneziaWG):**
+  - Единый роутер на базе `sing-box` TUN + userspace `awg-wireproxy`: выбранные приложения идут **через VPN**, весь остальной трафик — напрямую.
+  - Без выбранных приложений для AmneziaWG автоматически используется нативный kernel-драйвер `amneziawg.exe` (WireGuardNT).
+  - **Сканирование приложений в реальном времени:** видит и запущенные процессы, и закрытые программы (реестр Windows, ярлыки меню «Пуск», а также helper-бинарники вроде `resources\bin\*.exe`).
+- **Editorial OLED Monochrome дизайн:**
+  - Глубокий чёрный OLED-интерфейс, белая типографика, монохромные бейджи и цветные акценты исключительно от флагов стран (плавный GPU-градиент в фоне + круглые SVG-флаги).
+  - Полупрозрачная сворачивающаяся боковая панель по наведению, перетаскивание `.conf` / вставка ключей с главного экрана, статистика трафика и сессии, просмотр внешнего IP по клику, контекстное меню серверов по ПКМ и опциональный падающий снег.
+- **Умный импорт:** автоматически распознаёт HTTPS-подписки, `vless://`, `amneziawg://`, `awg://`, `vpn://` и `.conf` файлы (через буфер обмена `Ctrl+V`, выбор файла или drag-and-drop).
+- **Журнал диагностики и реальный трафик:** встроенный просмотрщик логов ядер (`sing-box`, `awg-wireproxy`, `amneziawg`) с фильтрацией по уровню и реальный счётчик RX/TX через Windows `GetIfTable2`.
 - **Фоновая служба `Clonet One Service`:** запуск туннелей без постоянных запросов UAC и всплывающих окон консоли.
-- **Честный пинг:** 3 реальных HTTP-замера (`generate_204`) через активный VPN-туннель с расчётом медианы (без фейкового пинга до входного узла каскада).
-- **Адаптивный интерфейс:** компактный режим (`500×760`) и широкий двухколоночный режим на десктопных мониторах (`>= 820px`).
 
 ## Features (EN)
 
 - **Two protocols in one client:** `VLESS` (`sing-box` TUN) and `AmneziaWG` (`amneziawg://` URI & `.conf` with obfuscation params).
-- **Smart auto-detect import:** HTTPS subscriptions, `vless://`, `amneziawg://`, `awg://`, `vpn://`, and `.conf` files.
-- **Per-app split tunneling (VLESS TUN):** separate saved app lists for **`Only through VPN`** and **`Bypass VPN`**, instant Windows app discovery, match by full path (`process_path`) or filename (`process_name`).
+- **Per-app split tunneling for both VLESS and AmneziaWG:** unified router (`awg-wireproxy` + `sing-box` TUN) routes selected apps through VPN while everything else goes direct; falls back to native kernel WireGuardNT when no split rules are active.
+- **Real-time Windows app scanner:** discovers running processes, closed installed apps (Registry + Start Menu `.lnk`), and nested helper executables (`resources\bin\*.exe`).
+- **Editorial OLED Monochrome UI:** deep black canvas, ambient GPU-composited country flag gradients, collapsible frosted hover rail, drag-and-drop / `Ctrl+V` import start screen, live traffic & external IP lookup, server context menu, and optional falling snow.
+- **Diagnostics & native traffic stats:** built-in diagnostic log viewer and real adapter RX/TX counters via `GetIfTable2`.
 - **Background Windows service (`Clonet One Service`):** zero UAC prompts on connect, no console flashes, single-instance app behavior.
-- **Honest tunnel ping:** 3-sample median HTTP `generate_204` RTT measured strictly through the active tunnel.
-- **Responsive layout:** compact (`500×760`) and wide two-column desktop mode (`>= 820px`).
 
 ---
 
@@ -38,19 +39,19 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 
 Скачайте `Clonet-One-setup.exe` со страницы [Releases](https://github.com/Veynero/clonet-one/releases) и запустите установщик. Он автоматически установит приложение и фоновую службу `Clonet One Service`.
 
-- Latest `v0.2.0-beta` SHA-256: `BC80BF5F7A8BEBA54D9ED8D1AC906E4C18AE1CB0B3C9BD7610520E47562DA5D4`
-- [VirusTotal scan report](https://www.virustotal.com/gui/file/bc80bf5f7a8beba54d9ed8d1ac906e4c18ae1cb0b3c9bd7610520e47562DA5D4)
+- Latest `v0.3.0` SHA-256: `134565261DFF447A38A7F90F7090C1D8FEE75551360621254351B7175E0A4C5B`
+- Подробный список изменений: [CHANGELOG.md](CHANGELOG.md)
 
 ## Архитектура / Architecture
 
 - **UI:** React 18 + TypeScript + Vite
-- **Desktop shell:** Tauri 2 + Rust (`single-instance`, системный трей)
+- **Desktop shell:** Tauri 2 + Rust (`single-instance`, системный трей, `GetIfTable2` трафик, диагностический журнал)
 - **Background service:** `clonet-service.exe` (Rust + `windows-service`, слушает только `127.0.0.1:47892`)
-- **Tunnel cores:** `sing-box.exe` (VLESS TUN + маршрутизация по приложениям) и `amneziawg.exe` + `wintun.dll` (AmneziaWG)
+- **Tunnel cores:** `sing-box.exe` (VLESS TUN + маршрутизация по приложениям), `amneziawg.exe` + `wintun.dll` (kernel AmneziaWG) и `awg-wireproxy.exe` (userspace AmneziaWG для раздельного туннелирования)
 
 ## Сборка из исходников / Build from source
 
-Перед сборкой поместите бинарники ядер (`sing-box.exe`, `amneziawg.exe`, `wintun.dll`) и собранный `clonet-service.exe` в `src-tauri/cores/`.
+Перед сборкой поместите бинарники ядер (`sing-box.exe`, `amneziawg.exe`, `awg-wireproxy.exe`, `wintun.dll`) и собранный `clonet-service.exe` в `src-tauri/cores/`.
 
 ```powershell
 npm.cmd install
@@ -60,9 +61,8 @@ npm.cmd run tauri build -- --bundles nsis   # Windows NSIS installer
 
 ## Roadmap
 
-- Единый роутер для **AmneziaWG** (`sing-box` + userspace `amneziawg-go`) — раздельное туннелирование для обоих протоколов.
+- Поддержка дополнительных протоколов: Hysteria2, Shadowsocks, TUIC.
 - Правила маршрутизации по доменам и RU-сервисам.
-- Настоящие иконки `.exe` в поиске приложений и сканирование ярлыков меню «Пуск».
 - Вход в один клик через Telegram для пользователей `clonet.vpn`.
 - Android-клиент.
 

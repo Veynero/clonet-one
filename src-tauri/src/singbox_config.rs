@@ -170,11 +170,118 @@ pub fn vless_uri_to_singbox_tun_json(
         _ => {}
     }
 
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
+/// Builds a sing-box v1.12+ TUN config JSON routing traffic through a local SOCKS5 proxy
+/// (used for AmneziaWG userspace `awg-wireproxy.exe`), while always keeping `awg-wireproxy.exe`
+/// direct to prevent routing loops.
+pub fn socks5_to_singbox_tun_json(
+    host: &str,
+    port: u16,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let proxy = json!({
+        "type": "socks",
+        "tag": "proxy",
+        "server": host,
+        "server_port": port,
+        "version": "5"
+    });
+    build_singbox_tun_json(proxy, split_tunnel, &["awg-wireproxy.exe"])
+}
+
+/// Prepares an AmneziaWG INI config for `awg-wireproxy.exe`:
+/// - normalizes `on`/`off` booleans (`RandomTrailers`, `DisableCookies`) to `true`/`false`
+///   because Go's `strconv.ParseBool` rejects `on`/`off`
+/// - adds a safe default `MTU = 1280` to `[Interface]` if missing (avoids drops with AWG padding/trailers)
+/// - replaces any existing `[Socks5]` section with the requested `BindAddress`.
+pub fn prepare_awg_wireproxy_conf(conf_text: &str, bind_addr: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut skip_section = false;
+    let mut in_interface = false;
+    let mut has_mtu = false;
+    let mut interface_insert_idx: Option<usize> = None;
+
+    for raw_line in conf_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_interface && interface_insert_idx.is_none() {
+                interface_insert_idx = Some(out_lines.len());
+            }
+            let section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            in_interface = section == "interface";
+            skip_section = section == "socks5";
+            if skip_section {
+                continue;
+            }
+            out_lines.push(raw_line.to_string());
+            continue;
+        }
+        if skip_section {
+            continue;
+        }
+
+        if let Some((key, val)) = raw_line.split_once('=') {
+            let key_lc = key.trim().to_ascii_lowercase();
+            if in_interface && key_lc == "mtu" {
+                has_mtu = true;
+            }
+            if key_lc == "randomtrailers" || key_lc == "disablecookies" {
+                let val_lc = val.trim().to_ascii_lowercase();
+                let normalized = match val_lc.as_str() {
+                    "on" | "yes" | "1" | "true" => Some("true"),
+                    "off" | "no" | "0" | "false" => Some("false"),
+                    _ => None,
+                };
+                if let Some(norm) = normalized {
+                    out_lines.push(format!("{} = {}", key.trim(), norm));
+                    continue;
+                }
+            }
+        }
+
+        out_lines.push(raw_line.to_string());
+    }
+
+    if !has_mtu {
+        if let Some(idx) = interface_insert_idx {
+            let insert_at = if idx > 0 && out_lines[idx - 1].trim().is_empty() {
+                idx - 1
+            } else {
+                idx
+            };
+            out_lines.insert(insert_at, "MTU = 1280".to_string());
+        } else if in_interface {
+            out_lines.push("MTU = 1280".to_string());
+        }
+    }
+
+    let mut result = out_lines.join("\n");
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
+    result.push_str(&format!("\n[Socks5]\nBindAddress = {bind_addr}\n"));
+    result
+}
+
+fn build_singbox_tun_json(
+    proxy: Value,
+    split_tunnel: &SplitTunnelConfig,
+    extra_direct_processes: &[&str],
+) -> Result<String, String> {
     let mut rules = vec![
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
         json!({ "ip_is_private": true, "outbound": "direct" }),
     ];
+
+    if !extra_direct_processes.is_empty() {
+        rules.push(json!({
+            "process_name": extra_direct_processes,
+            "outbound": "direct"
+        }));
+    }
 
     let mut final_outbound = "proxy";
 

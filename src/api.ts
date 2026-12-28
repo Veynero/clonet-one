@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   DiscoveredApp,
+  LogLine,
+  TrafficSample,
   ServerProfile,
   SplitTunnelConfig,
   SubscriptionInfo,
@@ -182,11 +185,50 @@ export async function quitApp(): Promise<void> {
   return invoke<void>("quit_app");
 }
 
-export async function openSupportUrl(): Promise<void> {
-  const url = "https://t.me/veynero";
+export async function getTraffic(): Promise<TrafficSample | null> {
+  if (!isTauri()) return null;
+  return invoke<TrafficSample>("get_traffic");
+}
+
+export async function readLogs(): Promise<LogLine[]> {
+  if (!isTauri()) {
+    return [
+      { source: "app", text: "INFO demo mode: no core logs in browser preview" },
+    ];
+  }
+  return invoke<LogLine[]>("read_logs");
+}
+
+export async function clearSavedSubscription(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("clear_subscription");
+}
+
+export async function openExternal(url: string): Promise<void> {
   if (!isTauri()) {
     window.open(url, "_blank", "noopener,noreferrer");
     return;
   }
   return invoke<void>("open_external_url", { url });
 }
+
+export const SUPPORT_URL = "https://t.me/veynero";
+export const REPO_URL = "https://github.com/Veynero/clonet-one";
+
+export async function openSupportUrl(): Promise<void> {
+  return openExternal(SUPPORT_URL);
+}
+
+export const windowControls = {
+  minimize: async () => {
+    if (isTauri()) await getCurrentWindow().minimize();
+  },
+  toggleMaximize: async () => {
+    if (isTauri()) await getCurrentWindow().toggleMaximize();
+  },
+  isMaximized: async (): Promise<boolean> =>
+    isTauri() ? getCurrentWindow().isMaximized() : false,
+  hide: async () => {
+    if (isTauri()) await getCurrentWindow().hide();
+  },
+};

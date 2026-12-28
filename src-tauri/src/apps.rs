@@ -60,7 +60,16 @@ Get-Process | ForEach-Object {
     try {
         if ($_.Path) {
             $desc = $_.Description
-            if ([string]::IsNullOrWhiteSpace($desc)) { $desc = $_.ProcessName }
+            if ([string]::IsNullOrWhiteSpace($desc)) {
+                $desc = $_.ProcessName
+                # Help identify helper binaries (e.g. antigravity\resources\bin\language_server.exe)
+                $parent = Split-Path $_.Path -Parent
+                if ($parent -match '\\([^\\]+)\\resources\\bin$') {
+                    $desc = "$desc ($($Matches[1]))"
+                } elseif ($parent -match '\\Programs\\([^\\]+)') {
+                    $desc = "$desc ($($Matches[1]))"
+                }
+            }
             Add-AppItem $desc $_.Path $true
         }
     } catch {}
@@ -94,6 +103,42 @@ foreach ($root in $uninstallRoots) {
             Add-AppItem $_.DisplayName $_.DisplayIcon $false
         }
     }
+}
+
+# 4. Start Menu shortcuts (.lnk) for closed/portable apps not in App Paths/Uninstall
+$startMenuDirs = @(
+    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+    "$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs"
+)
+$wsh = New-Object -ComObject WScript.Shell
+foreach ($dir in $startMenuDirs) {
+    if (Test-Path $dir) {
+        Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                $target = $wsh.CreateShortcut($_.FullName).TargetPath
+                if ($target -and $target -match '\.exe$') {
+                    Add-AppItem $_.BaseName $target $false
+                }
+            } catch {}
+        }
+    }
+}
+
+# 5. Helper binaries inside <app_dir>\resources\bin\*.exe (e.g. Antigravity's language_server.exe)
+$baseSnapshot = $result.ToArray()
+foreach ($app in $baseSnapshot) {
+    try {
+        $appDir = Split-Path $app.path -Parent
+        if (-not $appDir) { continue }
+        $helperDir = Join-Path $appDir 'resources\bin'
+        if (Test-Path $helperDir) {
+            $parentName = Split-Path $appDir -Leaf
+            Get-ChildItem -Path $helperDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object {
+                $helperLabel = "$($_.BaseName) ($parentName)"
+                Add-AppItem $helperLabel $_.FullName $false
+            }
+        }
+    } catch {}
 }
 
 $sorted = $result | Sort-Object -Property @{ Expression = { -not $_.running } }, @{ Expression = { $_.label.ToLowerInvariant() } }

@@ -16,14 +16,23 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const AWG_TUNNEL_NAME: &str = "clonet-awg";
+const AWG_SOCKS_PORT: u16 = 47895;
 const SERVICE_ADDR: &str = "127.0.0.1:47892";
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum ServiceRequest<'a> {
     Ping,
-    ConnectVless { config_json: &'a str },
-    ConnectAwg { conf_text: &'a str },
+    ConnectVless {
+        config_json: &'a str,
+    },
+    ConnectAwg {
+        conf_text: &'a str,
+    },
+    ConnectAwgRouter {
+        wireproxy_conf: &'a str,
+        singbox_config_json: &'a str,
+    },
     Disconnect,
 }
 
@@ -93,6 +102,7 @@ impl Default for VpnStatus {
 pub struct VpnManager {
     stop_flag_path: Mutex<Option<PathBuf>>,
     active_protocol: Mutex<Option<ProtocolType>>,
+    active_awg_router: Mutex<bool>,
     used_service: Mutex<bool>,
     status: Mutex<VpnStatus>,
 }
@@ -102,6 +112,7 @@ impl Default for VpnManager {
         Self {
             stop_flag_path: Mutex::new(None),
             active_protocol: Mutex::new(None),
+            active_awg_router: Mutex::new(false),
             used_service: Mutex::new(false),
             status: Mutex::new(VpnStatus::default()),
         }
@@ -289,8 +300,189 @@ Remove-Item '{stop}' -Force -ErrorAction SilentlyContinue
             }
             ProtocolType::Amneziawg => {
                 let conf_text = decode_amneziawg_uri_to_conf(&server.raw)?;
+                let use_router = split_tunnel.enabled && !split_tunnel.apps.is_empty();
 
-                if use_service {
+                if use_router {
+                    let wireproxy_conf = crate::singbox_config::prepare_awg_wireproxy_conf(
+                        &conf_text,
+                        &format!("127.0.0.1:{AWG_SOCKS_PORT}"),
+                    );
+                    let cfg_json = crate::singbox_config::socks5_to_singbox_tun_json(
+                        "127.0.0.1",
+                        AWG_SOCKS_PORT,
+                        split_tunnel,
+                    )?;
+
+                    if use_service {
+                        match send_service_request(
+                            &ServiceRequest::ConnectAwgRouter {
+                                wireproxy_conf: &wireproxy_conf,
+                                singbox_config_json: &cfg_json,
+                            },
+                            Duration::from_secs(18),
+                        ) {
+                            Some(resp) if resp.ok => {
+                                *self.used_service.lock().unwrap() = true;
+                                *self.active_protocol.lock().unwrap() =
+                                    Some(ProtocolType::Amneziawg);
+                                *self.active_awg_router.lock().unwrap() = true;
+                                Some(format!(
+                                    "TUN-роутер AmneziaWG · правил: {}",
+                                    split_tunnel.apps.len()
+                                ))
+                            }
+                            Some(resp) => {
+                                let msg = resp.error.unwrap_or_else(|| {
+                                    "Сервис не смог запустить роутер AmneziaWG".to_string()
+                                });
+                                let err_status = VpnStatus {
+                                    state: ConnectionState::Error,
+                                    active_server_id: None,
+                                    active_server_name: None,
+                                    active_protocol: None,
+                                    message: Some(msg.clone()),
+                                };
+                                *self.status.lock().unwrap() = err_status;
+                                return Err(msg);
+                            }
+                            None => {
+                                let msg =
+                                    "Потеряна связь с фоновой службой Clonet One".to_string();
+                                let err_status = VpnStatus {
+                                    state: ConnectionState::Error,
+                                    active_server_id: None,
+                                    active_server_name: None,
+                                    active_protocol: None,
+                                    message: Some(msg.clone()),
+                                };
+                                *self.status.lock().unwrap() = err_status;
+                                return Err(msg);
+                            }
+                        }
+                    } else {
+                        let wireproxy = cores_dir.join("awg-wireproxy.exe");
+                        if !wireproxy.exists() {
+                            let msg = format!(
+                                "Не найдено ядро awg-wireproxy.exe (положите его в {})",
+                                cores_dir.display()
+                            );
+                            let err_status = VpnStatus {
+                                state: ConnectionState::Error,
+                                active_server_id: None,
+                                active_server_name: None,
+                                active_protocol: None,
+                                message: Some(msg.clone()),
+                            };
+                            *self.status.lock().unwrap() = err_status;
+                            return Err(msg);
+                        }
+                        let singbox = cores_dir.join("sing-box.exe");
+                        if !singbox.exists() {
+                            let msg = format!(
+                                "Не найдено ядро sing-box.exe (положите его в {})",
+                                cores_dir.display()
+                            );
+                            let err_status = VpnStatus {
+                                state: ConnectionState::Error,
+                                active_server_id: None,
+                                active_server_name: None,
+                                active_protocol: None,
+                                message: Some(msg.clone()),
+                            };
+                            *self.status.lock().unwrap() = err_status;
+                            return Err(msg);
+                        }
+
+                        fs::create_dir_all(app_data_dir)
+                            .map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
+
+                        let wp_cfg_path = app_data_dir.join("awg-wireproxy.conf");
+                        let wp_log_path = app_data_dir.join("awg-wireproxy.log");
+                        let sb_cfg_path = app_data_dir.join("singbox-awg-config.json");
+                        let sb_out_log = app_data_dir.join("singbox-awg-out.log");
+                        let sb_err_log = app_data_dir.join("singbox-awg-err.log");
+                        let stop_flag = app_data_dir.join("stop-awg-router.flag");
+                        let ps_script = app_data_dir.join("run-awg-router.ps1");
+
+                        let _ = fs::remove_file(&stop_flag);
+                        let _ = fs::write(&wp_log_path, "");
+                        let _ = fs::write(&sb_out_log, "");
+                        let _ = fs::write(&sb_err_log, "");
+                        fs::write(&wp_cfg_path, wireproxy_conf).map_err(|e| {
+                            format!("Не удалось записать awg-wireproxy.conf: {e}")
+                        })?;
+                        fs::write(&sb_cfg_path, cfg_json).map_err(|e| {
+                            format!("Не удалось записать singbox-config.json: {e}")
+                        })?;
+
+                        let script_body = format!(
+                            r#"$ErrorActionPreference = 'SilentlyContinue'
+$wp = Start-Process -FilePath '{wp_exe}' -ArgumentList @('-c', '{wp_cfg}') -WindowStyle Hidden -RedirectStandardOutput '{wp_log}' -RedirectStandardError '{wp_log}' -PassThru
+Start-Sleep -Milliseconds 450
+$sb = Start-Process -FilePath '{sb_exe}' -ArgumentList @('run', '-c', '{sb_cfg}') -WindowStyle Hidden -RedirectStandardOutput '{sb_out}' -RedirectStandardError '{sb_err}' -PassThru
+while ($sb -and -not $sb.HasExited -and $wp -and -not $wp.HasExited) {{
+    if (Test-Path '{stop}') {{
+        break
+    }}
+    Start-Sleep -Milliseconds 250
+}}
+if ($sb -and -not $sb.HasExited) {{ Stop-Process -Id $sb.Id -Force -ErrorAction SilentlyContinue }}
+if ($wp -and -not $wp.HasExited) {{ Stop-Process -Id $wp.Id -Force -ErrorAction SilentlyContinue }}
+Remove-Item '{stop}' -Force -ErrorAction SilentlyContinue
+"#,
+                            wp_exe = ps_escape(&wireproxy),
+                            wp_cfg = ps_escape(&wp_cfg_path),
+                            wp_log = ps_escape(&wp_log_path),
+                            sb_exe = ps_escape(&singbox),
+                            sb_cfg = ps_escape(&sb_cfg_path),
+                            sb_out = ps_escape(&sb_out_log),
+                            sb_err = ps_escape(&sb_err_log),
+                            stop = ps_escape(&stop_flag),
+                        );
+                        fs::write(&ps_script, script_body).map_err(|e| {
+                            format!("Не удалось создать скрипт запуска роутера: {e}")
+                        })?;
+
+                        launch_elevated_script(&ps_script)?;
+
+                        let mut started = false;
+                        for _ in 0..28 {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            if is_process_running("sing-box.exe")
+                                && is_process_running("awg-wireproxy.exe")
+                            {
+                                started = true;
+                                break;
+                            }
+                        }
+
+                        if !started {
+                            let msg = read_tail_error(
+                                &sb_err_log,
+                                &wp_log_path,
+                                "Запуск роутера AmneziaWG отменён или не удалось стартовать ядра",
+                            );
+                            let err_status = VpnStatus {
+                                state: ConnectionState::Error,
+                                active_server_id: None,
+                                active_server_name: None,
+                                active_protocol: None,
+                                message: Some(msg.clone()),
+                            };
+                            *self.status.lock().unwrap() = err_status;
+                            return Err(msg);
+                        }
+
+                        *self.used_service.lock().unwrap() = false;
+                        *self.stop_flag_path.lock().unwrap() = Some(stop_flag);
+                        *self.active_protocol.lock().unwrap() = Some(ProtocolType::Amneziawg);
+                        *self.active_awg_router.lock().unwrap() = true;
+                        Some(format!(
+                            "TUN-роутер AmneziaWG · правил: {}",
+                            split_tunnel.apps.len()
+                        ))
+                    }
+                } else if use_service {
                     match send_service_request(
                         &ServiceRequest::ConnectAwg {
                             conf_text: &conf_text,
@@ -447,6 +639,7 @@ Remove-Item '{stop}' -Force -ErrorAction SilentlyContinue
 
     pub fn disconnect(&self) -> Result<VpnStatus, String> {
         let proto = self.active_protocol.lock().unwrap().take();
+        let was_awg_router = std::mem::take(&mut *self.active_awg_router.lock().unwrap());
         let was_service = std::mem::take(&mut *self.used_service.lock().unwrap());
         if was_service {
             let _ = send_service_request(&ServiceRequest::Disconnect, Duration::from_secs(10));
@@ -454,8 +647,12 @@ Remove-Item '{stop}' -Force -ErrorAction SilentlyContinue
         if let Some(flag) = self.stop_flag_path.lock().unwrap().take() {
             let _ = fs::write(&flag, "stop");
             for _ in 0..16 {
-                let still_up = match proto {
-                    Some(ProtocolType::Amneziawg) => {
+                let still_up = match (proto.as_ref(), was_awg_router) {
+                    (Some(ProtocolType::Amneziawg), true) => {
+                        is_process_running("sing-box.exe")
+                            || is_process_running("awg-wireproxy.exe")
+                    }
+                    (Some(ProtocolType::Amneziawg), false) => {
                         is_windows_service_running(&format!("AmneziaWGTunnel${AWG_TUNNEL_NAME}"))
                     }
                     _ => is_process_running("sing-box.exe"),
