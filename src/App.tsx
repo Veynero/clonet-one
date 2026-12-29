@@ -64,7 +64,9 @@ export default function App() {
         ? "Подключение…"
         : c.vpn.state === "disconnecting"
           ? "Отключение…"
-          : "Отключено";
+          : c.vpn.state === "error"
+            ? "Ошибка"
+            : "Отключено";
 
   return (
     <div className={`shell${fullStart ? " is-empty" : ""}${c.isConnected ? " is-connected" : ""}`}>
@@ -73,7 +75,7 @@ export default function App() {
         visible={!fullStart && c.tab === "home"}
         connected={c.isConnected}
       />
-      <SnowCanvas enabled={c.snow} />
+      <SnowCanvas enabled={c.snow && c.visible} />
 
       {!fullStart && (
         <aside className="rail">

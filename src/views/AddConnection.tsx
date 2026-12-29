@@ -31,7 +31,7 @@ export function AddConnection({ c, autoFocus }: { c: Clonet; autoFocus?: boolean
     const reader = new FileReader();
     reader.onload = () => {
       const body = typeof reader.result === "string" ? reader.result : "";
-      if (body.trim()) void submit(body, file.name.replace(/\.conf$/i, ""));
+      if (body.trim()) void submit(body, file.name.replace(/\.[^.]+$/, ""));
     };
     reader.readAsText(file);
   }
@@ -47,7 +47,7 @@ export function AddConnection({ c, autoFocus }: { c: Clonet; autoFocus?: boolean
           placeholder="Вставьте ссылку, ключ или содержимое .conf"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !text.includes("[Interface]")) {
+            if (e.key === "Enter" && !e.shiftKey && !c.busyImport && !text.includes("[Interface]")) {
               e.preventDefault();
               void submit(text);
             }
@@ -78,7 +78,7 @@ export function AddConnection({ c, autoFocus }: { c: Clonet; autoFocus?: boolean
           <span key={f}>{f}</span>
         ))}
       </div>
-      <input ref={fileRef} type="file" accept=".conf,.txt" hidden onChange={onFile} />
+      <input ref={fileRef} type="file" accept=".conf,.txt,.vpn" hidden onChange={onFile} />
     </div>
   );
 }

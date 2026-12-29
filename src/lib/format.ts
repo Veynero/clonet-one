@@ -1,4 +1,5 @@
 import type { ProtocolType } from "../types";
+import { stripFlag } from "./country";
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 МБ";
@@ -38,7 +39,7 @@ const PROTOCOL_WORDS = ["vless", "amneziawg", "awg", "wireguard", "vmess", "troj
 
 /** "Финляндия · YT без рекламы" → { title: "Финляндия", note: "YT без рекламы" }. */
 export function splitServerName(name: string): { title: string; note: string | null } {
-  const parts = name.split(/\s+[·|—-]\s+/).map((p) => p.trim()).filter(Boolean);
+  const parts = stripFlag(name).split(/\s+[·|—-]\s+/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return { title: name, note: null };
   if (parts.length === 1) return { title: parts[0], note: null };
   const first = parts[0].toLowerCase();
@@ -58,15 +59,29 @@ export function protocolLabel(p: ProtocolType): string {
   return "Другой";
 }
 
+export function isWebLink(text: string): boolean {
+  return /^https?:\/\/\S+$/i.test(text.trim());
+}
+
+/** «1 приложение», «2 приложения», «5 приложений», «21 приложение». */
+export function plural(n: number, one: string, few: string, many: string): string {
+  const d = n % 10;
+  const h = n % 100;
+  if (d === 1 && h !== 11) return one;
+  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
+  return many;
+}
+
 export function detectFormatLabel(raw: string): string | null {
   const t = raw.trim();
   if (!t) return null;
   const low = t.toLowerCase();
-  if (low.startsWith("http://") || low.startsWith("https://")) return "Ссылка на подписку";
+  if (isWebLink(t)) return "Ссылка на подписку";
   if (low.includes("[interface]") && low.includes("[peer]")) return "Конфиг AmneziaWG (.conf)";
   if (low.includes("vless://") && (low.includes("amneziawg://") || low.includes("awg://")))
     return "VLESS + AmneziaWG";
   if (low.includes("vless://")) return "Ключ VLESS";
+  if (/\b(wg|wireguard):\/\//.test(low)) return "Ключ WireGuard";
   if (low.includes("amneziawg://") || low.includes("awg://") || low.includes("vpn://"))
     return "Ключ AmneziaWG";
   return "Подписка (Base64)";
@@ -75,11 +90,14 @@ export function detectFormatLabel(raw: string): string | null {
 /** Hides keys, UUIDs, IPs, tokens and the Windows user name so logs are safe to share. */
 export function maskSensitive(text: string): string {
   return text
-    .replace(/(vless|vmess|trojan|ss|amneziawg|awg|vpn):\/\/\S+/gi, "$1://…")
+    .replace(/(vless|vmess|trojan|ss|amneziawg|awg|wireguard|wg|vpn):\/\/\S+/gi, "$1://…")
     .replace(/(https?:\/\/[^/\s]+)\/\S*/gi, "$1/…")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "••••-uuid-••••")
     .replace(/\b(?!127\.)\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?\b/g, "•.•.•.•")
-    .replace(/[A-Za-z0-9+/]{42,}={0,2}/g, "••• key •••")
+    .replace(/(?<![\w:])(?:[0-9a-f]{1,4}:){2,7}(?::|[0-9a-f]{1,4}|(?::[0-9a-f]{1,4}){1,5})(?![\w:])/gi, (m) =>
+      /^\d{1,2}:\d{2}:\d{2}$/.test(m) ? m : "•:•:•"
+    )
+    .replace(/[A-Za-z0-9+/_-]{42,}={0,2}/g, "••• key •••")
     .replace(/Users\\[^\\\s]+/gi, "Users\\•••");
 }
 

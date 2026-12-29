@@ -1,5 +1,6 @@
 use serde::Serialize;
-use std::fs;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,10 +16,48 @@ const LOG_FILES: &[(&str, &str)] = &[
     ("awg-router", "singbox-awg-err.log"),
     ("awg-router", "singbox-awg-out.log"),
     ("awg", "awg-wireproxy.log"),
+    ("awg", "awg-wireproxy-err.log"),
     ("awg", "awg-err.log"),
 ];
 
 const MAX_LINES_PER_FILE: usize = 120;
+/// Журнал за долгую сессию вырастает до сотен мегабайт — читаем только хвост.
+const TAIL_BYTES: u64 = 256 * 1024;
+
+fn read_tail(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let skip = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(skip)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    // Первая строка хвоста почти наверняка обрезана.
+    if skip > 0 {
+        text.split_once('\n').map(|(_, rest)| rest.to_string())
+    } else {
+        Some(text)
+    }
+}
+
+/// Убирает цветовые коды терминала.
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 fn log_dirs(app_data_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -47,11 +86,9 @@ pub fn read_logs(app_data_dir: &Path) -> Vec<LogLine> {
                 continue;
             }
             seen.push(path.clone());
-            let bytes = match fs::read(&path) {
-                Ok(b) => b,
-                Err(_) => continue,
+            let Some(text) = read_tail(&path) else {
+                continue;
             };
-            let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text
                 .lines()
                 .map(|l| l.trim())
@@ -61,10 +98,24 @@ pub fn read_logs(app_data_dir: &Path) -> Vec<LogLine> {
             for l in &lines[start..] {
                 out.push(LogLine {
                     source: (*source).to_string(),
-                    text: (*l).to_string(),
+                    text: strip_ansi(l),
                 });
             }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ansi_and_tail() {
+        assert_eq!(strip_ansi("\u{1b}[31mFATAL\u{1b}[0m x"), "FATAL x");
+        let f = std::env::temp_dir().join("clonet-tail-test.log");
+        std::fs::write(&f, "строка журнала\n".repeat(40_000)).unwrap();
+        let t = read_tail(&f).unwrap();
+        assert!(t.len() as u64 <= TAIL_BYTES && t.starts_with("строка"));
+    }
 }

@@ -5,7 +5,7 @@ import { Dialog, Segmented, Toggle } from "../components/ui";
 import { openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
 import { formatClock, type LogLevel } from "../lib/format";
 
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.3.1";
 
 type Level = "all" | "warn" | "error";
 
@@ -39,9 +39,14 @@ function Journal({ c, onClose }: { c: Clonet; onClose: () => void }) {
     const text = shown
       .map((l) => `${l.ts ? formatClock(l.ts) : "        "} [${l.source}] ${l.text}`)
       .join("\n");
-    await navigator.clipboard.writeText(
-      `Clonet One ${APP_VERSION}\n— ключи, UUID, IP и токены скрыты —\n\n${text}`
-    );
+    try {
+      await navigator.clipboard.writeText(
+        `Clonet One ${APP_VERSION}\n— ключи, UUID, IP и токены скрыты —\n\n${text}`
+      );
+    } catch {
+      c.pushToast("error", "Не удалось скопировать");
+      return;
+    }
     c.pushToast("success", "Журнал скопирован — ключи и IP скрыты");
   }
 

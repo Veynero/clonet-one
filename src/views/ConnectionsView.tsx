@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Check, Copy, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
-import { Dialog } from "../components/ui";
-import { formatBytes } from "../lib/format";
+import { Flag } from "../components/Flag";
+import { Dialog, ProtocolBadge } from "../components/ui";
+import { formatBytes, splitServerName } from "../lib/format";
 import { AddConnection } from "./AddConnection";
 
 export function ConnectionsView({ c }: { c: Clonet }) {
@@ -12,14 +13,26 @@ export function ConnectionsView({ c }: { c: Clonet }) {
   const sub = c.sub;
 
   async function copy(idx: number, text: string) {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      c.pushToast("error", "Не удалось скопировать");
+      return;
+    }
     setCopied(idx);
     window.setTimeout(() => setCopied(null), 1500);
   }
 
   const used = sub ? sub.upload_bytes + sub.download_bytes : 0;
-  const limited = sub && !sub.is_unlimited && sub.total_bytes > 0;
+  // Лимит трафика бывает и у бессрочной подписки.
+  const limited = sub && sub.total_bytes > 0;
   const pct = limited && sub ? Math.min(100, (used / sub.total_bytes) * 100) : 0;
+
+  const hasSubUrl = Boolean(sub?.url);
+  const manualServers = sub ? sub.servers.filter((s) => s.manual) : [];
+  const subServers = sub ? sub.servers.filter((s) => !s.manual) : [];
+  const orderedServers = [...manualServers, ...subServers];
+  const hasBoth = hasSubUrl && manualServers.length > 0;
 
   return (
     <div className="view page">
@@ -76,7 +89,10 @@ export function ConnectionsView({ c }: { c: Clonet }) {
             </div>
             <div>
               <dt>Трафик</dt>
-              <dd>{formatBytes(used)}</dd>
+              <dd>
+                {formatBytes(used)}
+                {limited ? ` / ${formatBytes(sub.total_bytes)}` : ""}
+              </dd>
             </div>
             {sub.devices_limit !== null && (
               <div>
@@ -100,6 +116,48 @@ export function ConnectionsView({ c }: { c: Clonet }) {
         </section>
       )}
 
+      {sub && orderedServers.length > 0 && (
+        <section className="card list-card">
+          <header className="card-head">
+            <div>
+              <h2>Ключи и локации</h2>
+              <p className="muted">
+                Всего: {sub.servers.length}
+                {manualServers.length > 0 ? ` · добавлено вручную: ${manualServers.length}` : ""}
+              </p>
+            </div>
+          </header>
+          <ul className="conn-server-list">
+            {orderedServers.map((srv) => {
+              const parts = splitServerName(srv.name);
+              return (
+                <li key={srv.id} className="conn-server-row">
+                  <Flag name={srv.name} size={24} />
+                  <span className="pick-text">
+                    <span className="pick-name">{parts.title}</span>
+                    <span className="oled-loc-sub">
+                      <ProtocolBadge protocol={srv.protocol} />
+                      {srv.manual && <span className="manual-pill">Вручную</span>}
+                      {parts.note && <span>{parts.note}</span>}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    aria-label={`Удалить ${srv.name}`}
+                    title="Удалить"
+                    disabled={c.isBusy}
+                    onClick={() => void c.removeServer(srv)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {keysOpen && sub && (
         <Dialog
           title="Ключи Amnezia"
@@ -107,44 +165,93 @@ export function ConnectionsView({ c }: { c: Clonet }) {
           onClose={() => setKeysOpen(false)}
         >
           <ul className="key-list">
-            {sub.raw_amnezia_configs.map((cfg, idx) => (
-              <li key={idx}>
-                <span>{cfg.name}</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void copy(idx, cfg.content)}
-                >
-                  {copied === idx ? <Check size={14} /> : <Copy size={14} />}
-                  {copied === idx ? "Скопировано" : "Копировать"}
-                </button>
-              </li>
-            ))}
+            {sub.raw_amnezia_configs.map((cfg, idx) => {
+              const srv = sub.servers.find((s) => s.raw === cfg.content);
+              return (
+                <li key={idx}>
+                  <span>{cfg.name}</span>
+                  <div className="key-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void copy(idx, cfg.content)}
+                    >
+                      {copied === idx ? <Check size={14} /> : <Copy size={14} />}
+                      {copied === idx ? "Скопировано" : "Копировать"}
+                    </button>
+                    {srv && (
+                      <button
+                        type="button"
+                        className="icon-btn danger"
+                        aria-label={`Удалить ${cfg.name}`}
+                        title="Удалить"
+                        disabled={c.isBusy}
+                        onClick={() => void c.removeServer(srv)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </Dialog>
       )}
 
       {confirmOpen && (
         <Dialog
-          title="Удалить подключения?"
-          subtitle="Подписка и все локации будут удалены с этого устройства. VPN отключится."
+          title={hasBoth ? "Удалить подписку?" : "Удалить подключения?"}
+          subtitle={
+            hasBoth
+              ? "Можно удалить только подписку (добавленные вручную ключи сохранятся) или очистить всё."
+              : "Подписка и все локации будут удалены с этого устройства. VPN отключится."
+          }
           onClose={() => setConfirmOpen(false)}
           footer={
-            <>
-              <button type="button" className="btn btn-ghost" onClick={() => setConfirmOpen(false)}>
-                Отмена
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  setConfirmOpen(false);
-                  void c.removeConnections();
-                }}
-              >
-                Удалить
-              </button>
-            </>
+            hasBoth ? (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={() => setConfirmOpen(false)}>
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    void c.removeSubscriptionOnly();
+                  }}
+                >
+                  Только подписку
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    void c.removeConnections();
+                  }}
+                >
+                  Удалить всё
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={() => setConfirmOpen(false)}>
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    void c.removeConnections();
+                  }}
+                >
+                  Удалить
+                </button>
+              </>
+            )
           }
         >
           <p className="muted">Позже её можно добавить снова по ссылке или ключу.</p>

@@ -1,8 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../guard.rs"]
+mod guard;
+#[path = "../netstats.rs"]
+mod netstats;
+#[path = "../proc.rs"]
+mod proc;
+
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +28,8 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const SERVICE_NAME: &str = "ClonetVpnService";
 const SERVICE_ADDR: &str = "127.0.0.1:47892";
 const AWG_TUNNEL_NAME: &str = "clonet-awg";
+/// Запрос длиннее этого — точно не от Clonet One.
+const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 const AWG_SOCKS_ADDR: &str = "127.0.0.1:47895";
 
 #[derive(Debug, Deserialize)]
@@ -81,21 +90,80 @@ struct DaemonState {
     awg_proxy_child: Option<Child>,
     active_protocol: Option<String>,
     cores_dir: PathBuf,
+    /// Журналы: читает приложение обычного пользователя.
     runtime_dir: PathBuf,
+    /// Конфиги с ключами: доступ только у SYSTEM и администраторов.
+    config_dir: PathBuf,
 }
 
 impl DaemonState {
     fn new() -> Self {
         let cores_dir = detect_cores_dir();
         let runtime_dir = detect_runtime_dir();
+        let config_dir = runtime_dir.join("private");
+        // Папку с ключами создаём заново: её мог заранее подложить обычный пользователь.
         let _ = fs::create_dir_all(&runtime_dir);
-        Self {
+        let _ = fs::remove_dir_all(&config_dir);
+        protect_logs(&runtime_dir);
+        let _ = fs::create_dir_all(&config_dir);
+        let _ = protect_configs(&config_dir);
+        // Старые версии хранили конфиги с ключами в общедоступной папке.
+        for name in [
+            "singbox-config.json",
+            "singbox-awg-config.json",
+            "awg-wireproxy.conf",
+            "clonet-awg.conf",
+        ] {
+            let _ = fs::remove_file(runtime_dir.join(name));
+        }
+        let mut state = Self {
             singbox_child: None,
             awg_proxy_child: None,
             active_protocol: None,
             cores_dir,
             runtime_dir,
+            config_dir,
+        };
+        // Хвосты после аварийного завершения или перезагрузки: туннель, о котором
+        // приложение уже ничего не знает.
+        state.disconnect();
+        state
+    }
+
+    fn prepare_dirs(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.config_dir)
+            .map_err(|e| format!("Не удалось создать рабочую папку сервиса: {e}"))?;
+        protect_configs(&self.config_dir)
+    }
+
+    /// Ждёт, пока sing-box поднимет адаптер. Раньше успехом считались любые 650 мс жизни.
+    fn wait_singbox(child: &mut Child, err_log: &Path, out_log: &Path) -> Result<(), String> {
+        for step in 0..50 {
+            std::thread::sleep(Duration::from_millis(150));
+            match child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    return Err(read_tail_error(
+                        "sing-box",
+                        err_log,
+                        out_log,
+                        "sing-box.exe завершился сразу после запуска",
+                    ))
+                }
+                Err(e) => return Err(format!("Ошибка проверки sing-box.exe: {e}")),
+            }
+            if step >= 3 && netstats::read_vpn_traffic().adapter_found {
+                return Ok(());
+            }
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(read_tail_error(
+            "sing-box",
+            err_log,
+            out_log,
+            "sing-box.exe не смог поднять сетевой адаптер",
+        ))
     }
 
     fn refresh_status(&mut self) -> (bool, Option<String>) {
@@ -153,21 +221,11 @@ impl DaemonState {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Clean up any stray sing-box, awg-wireproxy, or AWG tunnel service
+        // Только ядра из нашей папки: sing-box других VPN-клиентов не трогаем.
+        proc::kill_all(&self.cores_dir.join("sing-box.exe"));
+        proc::kill_all(&self.cores_dir.join("awg-wireproxy.exe"));
         #[cfg(target_os = "windows")]
         {
-            if is_process_running("sing-box.exe") {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/F", "/IM", "sing-box.exe"])
-                    .creation_flags(CREATE_NO_WINDOW);
-                let _ = cmd.status();
-            }
-            if is_process_running("awg-wireproxy.exe") {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/F", "/IM", "awg-wireproxy.exe"])
-                    .creation_flags(CREATE_NO_WINDOW);
-                let _ = cmd.status();
-            }
             let svc_name = format!("AmneziaWGTunnel${AWG_TUNNEL_NAME}");
             if is_windows_service_exists(&svc_name) {
                 let awg = self.cores_dir.join("amneziawg.exe");
@@ -176,22 +234,28 @@ impl DaemonState {
                     cmd.args(["/uninstalltunnelservice", AWG_TUNNEL_NAME])
                         .creation_flags(CREATE_NO_WINDOW);
                     let _ = cmd.status();
-                } else {
-                    let mut cmd = Command::new("sc");
-                    cmd.args(["stop", &svc_name])
-                        .creation_flags(CREATE_NO_WINDOW);
-                    let _ = cmd.status();
-                    let mut del = Command::new("sc");
-                    del.args(["delete", &svc_name])
-                        .creation_flags(CREATE_NO_WINDOW);
-                    let _ = del.status();
+                }
+                if !wait_service_gone(&svc_name, 20) {
+                    for action in ["stop", "delete"] {
+                        let mut cmd = Command::new("sc");
+                        cmd.args([action, &svc_name]).creation_flags(CREATE_NO_WINDOW);
+                        let _ = cmd.status();
+                    }
+                    wait_service_gone(&svc_name, 20);
                 }
             }
         }
+        for name in ["singbox-config.json", "singbox-awg-config.json", "awg-wireproxy.conf"] {
+            let _ = fs::remove_file(self.config_dir.join(name));
+        }
+        let _ = fs::remove_file(self.config_dir.join(format!("{AWG_TUNNEL_NAME}.conf")));
         self.active_protocol = None;
     }
 
     fn connect_vless(&mut self, config_json: &str) -> ServiceResponse {
+        if let Err(e) = guard::check_singbox(config_json) {
+            return ServiceResponse::err(e);
+        }
         self.disconnect();
 
         let singbox = self.cores_dir.join("sing-box.exe");
@@ -201,11 +265,11 @@ impl DaemonState {
                 self.cores_dir.display()
             ));
         }
-        if let Err(e) = fs::create_dir_all(&self.runtime_dir) {
-            return ServiceResponse::err(format!("Не удалось создать рабочую папку сервиса: {e}"));
+        if let Err(e) = self.prepare_dirs() {
+            return ServiceResponse::err(e);
         }
 
-        let cfg_path = self.runtime_dir.join("singbox-config.json");
+        let cfg_path = self.config_dir.join("singbox-config.json");
         let out_log = self.runtime_dir.join("singbox-out.log");
         let err_log = self.runtime_dir.join("singbox-err.log");
 
@@ -217,7 +281,7 @@ impl DaemonState {
         let err_file = File::create(&err_log).ok();
 
         let mut cmd = Command::new(&singbox);
-        cmd.args(["run", "-c"])
+        cmd.args(["run", "--disable-color", "-c"])
             .arg(&cfg_path)
             .current_dir(&self.cores_dir);
         #[cfg(target_os = "windows")]
@@ -239,30 +303,23 @@ impl DaemonState {
             Err(e) => return ServiceResponse::err(format!("Не удалось запустить sing-box.exe: {e}")),
         };
 
-        std::thread::sleep(Duration::from_millis(650));
-        match child.try_wait() {
-            Ok(None) => {
-                self.singbox_child = Some(child);
-                self.active_protocol = Some("vless".to_string());
-                let mut resp = ServiceResponse::ok();
-                resp.running = Some(true);
-                resp.active_protocol = Some("vless".to_string());
-                resp.message = Some("TUN-туннель активен · VLESS".to_string());
-                resp
-            }
-            Ok(Some(_)) => {
-                let msg = read_tail_error(
-                    &err_log,
-                    &out_log,
-                    "sing-box.exe завершился сразу после запуска",
-                );
-                ServiceResponse::err(msg)
-            }
-            Err(e) => ServiceResponse::err(format!("Ошибка проверки sing-box.exe: {e}")),
+        if let Err(msg) = Self::wait_singbox(&mut child, &err_log, &out_log) {
+            self.disconnect();
+            return ServiceResponse::err(msg);
         }
+        self.singbox_child = Some(child);
+        self.active_protocol = Some("vless".to_string());
+        let mut resp = ServiceResponse::ok();
+        resp.running = Some(true);
+        resp.active_protocol = Some("vless".to_string());
+        resp.message = Some("TUN-туннель активен · VLESS".to_string());
+        resp
     }
 
     fn connect_awg(&mut self, conf_text: &str) -> ServiceResponse {
+        if let Err(e) = guard::check_awg(conf_text, None) {
+            return ServiceResponse::err(e);
+        }
         self.disconnect();
 
         let awg = self.cores_dir.join("amneziawg.exe");
@@ -272,11 +329,11 @@ impl DaemonState {
                 self.cores_dir.display()
             ));
         }
-        if let Err(e) = fs::create_dir_all(&self.runtime_dir) {
-            return ServiceResponse::err(format!("Не удалось создать рабочую папку сервиса: {e}"));
+        if let Err(e) = self.prepare_dirs() {
+            return ServiceResponse::err(e);
         }
 
-        let cfg_path = self.runtime_dir.join(format!("{AWG_TUNNEL_NAME}.conf"));
+        let cfg_path = self.config_dir.join(format!("{AWG_TUNNEL_NAME}.conf"));
         if let Err(e) = fs::write(&cfg_path, conf_text) {
             return ServiceResponse::err(format!("Не удалось записать конфиг AmneziaWG: {e}"));
         }
@@ -318,6 +375,8 @@ impl DaemonState {
             }
         }
 
+        // Не оставляем наполовину установленный туннель: он поднялся бы сам после перезагрузки.
+        self.disconnect();
         ServiceResponse::err("Служба туннеля AmneziaWG не перешла в состояние RUNNING")
     }
 
@@ -326,6 +385,11 @@ impl DaemonState {
         wireproxy_conf: &str,
         singbox_config_json: &str,
     ) -> ServiceResponse {
+        if let Err(e) = guard::check_awg(wireproxy_conf, Some(AWG_SOCKS_ADDR))
+            .and_then(|_| guard::check_singbox(singbox_config_json))
+        {
+            return ServiceResponse::err(e);
+        }
         self.disconnect();
 
         let wireproxy = self.cores_dir.join("awg-wireproxy.exe");
@@ -342,13 +406,13 @@ impl DaemonState {
                 self.cores_dir.display()
             ));
         }
-        if let Err(e) = fs::create_dir_all(&self.runtime_dir) {
-            return ServiceResponse::err(format!("Не удалось создать рабочую папку сервиса: {e}"));
+        if let Err(e) = self.prepare_dirs() {
+            return ServiceResponse::err(e);
         }
 
-        let wp_cfg_path = self.runtime_dir.join("awg-wireproxy.conf");
+        let wp_cfg_path = self.config_dir.join("awg-wireproxy.conf");
         let wp_log_path = self.runtime_dir.join("awg-wireproxy.log");
-        let sb_cfg_path = self.runtime_dir.join("singbox-awg-config.json");
+        let sb_cfg_path = self.config_dir.join("singbox-awg-config.json");
         let sb_out_log = self.runtime_dir.join("singbox-awg-out.log");
         let sb_err_log = self.runtime_dir.join("singbox-awg-err.log");
 
@@ -400,8 +464,9 @@ impl DaemonState {
         for _ in 0..20 {
             if let Ok(Some(_)) = wp_child.try_wait() {
                 let msg = read_tail_error(
+                    "awg-wireproxy",
                     &wp_log_path,
-                    &wp_log_path,
+                    Path::new(""),
                     "awg-wireproxy.exe завершился сразу после запуска",
                 );
                 return ServiceResponse::err(msg);
@@ -417,8 +482,9 @@ impl DaemonState {
             let _ = wp_child.kill();
             let _ = wp_child.wait();
             let msg = read_tail_error(
+                "awg-wireproxy",
                 &wp_log_path,
-                &wp_log_path,
+                Path::new(""),
                 "awg-wireproxy.exe не открыл локальный SOCKS5-порт",
             );
             return ServiceResponse::err(msg);
@@ -429,7 +495,7 @@ impl DaemonState {
 
         let mut sb_cmd = Command::new(&singbox);
         sb_cmd
-            .args(["run", "-c"])
+            .args(["run", "--disable-color", "-c"])
             .arg(&sb_cfg_path)
             .current_dir(&self.cores_dir);
         #[cfg(target_os = "windows")]
@@ -455,34 +521,20 @@ impl DaemonState {
             }
         };
 
-        std::thread::sleep(Duration::from_millis(650));
-        match sb_child.try_wait() {
-            Ok(None) => {
-                self.awg_proxy_child = Some(wp_child);
-                self.singbox_child = Some(sb_child);
-                self.active_protocol = Some("amneziawg_router".to_string());
-                let mut resp = ServiceResponse::ok();
-                resp.running = Some(true);
-                resp.active_protocol = Some("amneziawg".to_string());
-                resp.message = Some("TUN-роутер активен · AmneziaWG".to_string());
-                resp
-            }
-            Ok(Some(_)) => {
-                let _ = wp_child.kill();
-                let _ = wp_child.wait();
-                let msg = read_tail_error(
-                    &sb_err_log,
-                    &sb_out_log,
-                    "sing-box.exe завершился сразу после запуска",
-                );
-                ServiceResponse::err(msg)
-            }
-            Err(e) => {
-                let _ = wp_child.kill();
-                let _ = wp_child.wait();
-                ServiceResponse::err(format!("Ошибка проверки sing-box.exe: {e}"))
-            }
+        if let Err(msg) = Self::wait_singbox(&mut sb_child, &sb_err_log, &sb_out_log) {
+            let _ = wp_child.kill();
+            let _ = wp_child.wait();
+            self.disconnect();
+            return ServiceResponse::err(msg);
         }
+        self.awg_proxy_child = Some(wp_child);
+        self.singbox_child = Some(sb_child);
+        self.active_protocol = Some("amneziawg_router".to_string());
+        let mut resp = ServiceResponse::ok();
+        resp.running = Some(true);
+        resp.active_protocol = Some("amneziawg".to_string());
+        resp.message = Some("TUN-роутер активен · AmneziaWG".to_string());
+        resp
     }
 }
 
@@ -510,7 +562,62 @@ fn detect_runtime_dir() -> PathBuf {
     }
 }
 
-fn read_tail_error(err_log: &Path, out_log: &Path, fallback: &str) -> String {
+#[cfg(target_os = "windows")]
+fn icacls(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let mut cmd = Command::new("icacls");
+    cmd.arg(dir).args(args).creation_flags(CREATE_NO_WINDOW);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Не удалось запустить icacls для защиты конфигов: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        return Err(format!(
+            "Не удалось установить права доступа к папке конфигов ({}): {}",
+            output.status, detail
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+const FULL_ACCESS: [&str; 2] = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
+
+/// Журналы: менять могут только SYSTEM и администраторы, читать — все пользователи ПК.
+#[cfg(target_os = "windows")]
+fn protect_logs(dir: &Path) {
+    let _ = icacls(dir, &["/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"]);
+    let _ = icacls(dir, &["/reset", "/T", "/C", "/Q"]);
+    let users = "*S-1-5-32-545:(OI)(CI)RX";
+    let _ = icacls(
+        dir,
+        &["/inheritance:r", "/grant:r", FULL_ACCESS[0], FULL_ACCESS[1], users, "/C", "/Q"],
+    );
+}
+
+/// Конфиги с ключами: только SYSTEM и администраторы.
+#[cfg(target_os = "windows")]
+fn protect_configs(dir: &Path) -> Result<(), String> {
+    icacls(
+        dir,
+        &["/inheritance:r", "/grant:r", FULL_ACCESS[0], FULL_ACCESS[1], "/C", "/Q"],
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn protect_logs(_dir: &Path) {}
+
+#[cfg(not(target_os = "windows"))]
+fn protect_configs(_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn read_tail_error(core: &str, err_log: &Path, out_log: &Path, fallback: &str) -> String {
     let details = format!(
         "{}\n{}",
         fs::read_to_string(err_log).unwrap_or_default(),
@@ -529,25 +636,8 @@ fn read_tail_error(err_log: &Path, out_log: &Path, fallback: &str) -> String {
     if tail.is_empty() {
         fallback.to_string()
     } else {
-        format!("sing-box: {tail}")
+        format!("{core}: {tail}")
     }
-}
-
-#[cfg(target_os = "windows")]
-fn is_process_running(image_name: &str) -> bool {
-    let mut cmd = Command::new("tasklist");
-    cmd.args(["/FI", &format!("IMAGENAME eq {image_name}"), "/NH"])
-        .creation_flags(CREATE_NO_WINDOW);
-    if let Ok(output) = cmd.output() {
-        let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
-        return stdout.contains(&image_name.to_lowercase());
-    }
-    false
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_process_running(_image_name: &str) -> bool {
-    false
 }
 
 #[cfg(target_os = "windows")]
@@ -578,12 +668,32 @@ fn is_windows_service_exists(service_name: &str) -> bool {
     false
 }
 
+/// Ждёт исчезновения службы туннеля; `true` — её больше нет.
+#[cfg(target_os = "windows")]
+fn wait_service_gone(service_name: &str, steps: u32) -> bool {
+    for _ in 0..steps {
+        if !is_windows_service_exists(service_name) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+fn lock(state: &Mutex<DaemonState>) -> std::sync::MutexGuard<'_, DaemonState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn handle_client(stream: TcpStream, state: &Arc<Mutex<DaemonState>>) {
+    // В Windows принятый сокет наследует неблокирующий режим слушателя: чтение
+    // обрывалось, если запрос приходил на миг позже, и приложение видело
+    // «Потеряна связь с фоновой службой».
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
+        Ok(s) => s.take(MAX_REQUEST),
         Err(_) => return,
     });
     let mut line = String::new();
@@ -593,16 +703,13 @@ fn handle_client(stream: TcpStream, state: &Arc<Mutex<DaemonState>>) {
 
     let response = match serde_json::from_str::<ServiceRequest>(line.trim()) {
         Ok(ServiceRequest::Ping) => {
-            let mut st = state.lock().unwrap();
-            let (running, proto) = st.refresh_status();
+            // Без блокировки: пока идёт подключение, служба всё равно «жива».
             let mut resp = ServiceResponse::ok();
-            resp.running = Some(running);
-            resp.active_protocol = proto;
             resp.message = Some("pong".to_string());
             resp
         }
         Ok(ServiceRequest::Status) => {
-            let mut st = state.lock().unwrap();
+            let mut st = lock(state);
             let (running, proto) = st.refresh_status();
             let mut resp = ServiceResponse::ok();
             resp.running = Some(running);
@@ -610,22 +717,22 @@ fn handle_client(stream: TcpStream, state: &Arc<Mutex<DaemonState>>) {
             resp
         }
         Ok(ServiceRequest::ConnectVless { config_json }) => {
-            let mut st = state.lock().unwrap();
+            let mut st = lock(state);
             st.connect_vless(&config_json)
         }
         Ok(ServiceRequest::ConnectAwg { conf_text }) => {
-            let mut st = state.lock().unwrap();
+            let mut st = lock(state);
             st.connect_awg(&conf_text)
         }
         Ok(ServiceRequest::ConnectAwgRouter {
             wireproxy_conf,
             singbox_config_json,
         }) => {
-            let mut st = state.lock().unwrap();
+            let mut st = lock(state);
             st.connect_awg_router(&wireproxy_conf, &singbox_config_json)
         }
         Ok(ServiceRequest::Disconnect) => {
-            let mut st = state.lock().unwrap();
+            let mut st = lock(state);
             st.disconnect();
             let mut resp = ServiceResponse::ok();
             resp.running = Some(false);
@@ -642,10 +749,23 @@ fn handle_client(stream: TcpStream, state: &Arc<Mutex<DaemonState>>) {
     }
 }
 
-fn run_server(shutdown: Arc<AtomicBool>) {
-    let listener = match TcpListener::bind(SERVICE_ADDR) {
-        Ok(l) => l,
-        Err(_) => return,
+/// `false` — порт так и не освободился (например, ещё завершается прежняя служба).
+fn run_server(shutdown: Arc<AtomicBool>) -> bool {
+    let mut bound = None;
+    for _ in 0..40 {
+        if shutdown.load(Ordering::SeqCst) {
+            return true;
+        }
+        match TcpListener::bind(SERVICE_ADDR) {
+            Ok(l) => {
+                bound = Some(l);
+                break;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    let Some(listener) = bound else {
+        return false;
     };
     let _ = listener.set_nonblocking(true);
 
@@ -666,7 +786,8 @@ fn run_server(shutdown: Arc<AtomicBool>) {
         }
     }
 
-    state.lock().unwrap().disconnect();
+    lock(&state).disconnect();
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -693,9 +814,24 @@ mod win_svc {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_signal = Arc::clone(&shutdown);
 
+        // Дескриптор появляется только после регистрации обработчика.
+        let handle_slot: Arc<Mutex<Option<service_control_handler::ServiceStatusHandle>>> =
+            Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&handle_slot);
+
         let status_handle = match service_control_handler::register(SERVICE_NAME, move |control| {
             match control {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
+                    // Снятие туннеля занимает секунды — сообщаем, что ещё останавливаемся.
+                    if let Ok(guard) = slot.lock() {
+                        if let Some(h) = guard.as_ref() {
+                            let _ = h.set_service_status(status(
+                                ServiceState::StopPending,
+                                0,
+                                Duration::from_secs(20),
+                            ));
+                        }
+                    }
                     shutdown_signal.store(true, Ordering::SeqCst);
                     ServiceControlHandlerResult::NoError
                 }
@@ -707,27 +843,39 @@ mod win_svc {
             Err(_) => return,
         };
 
-        let _ = status_handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: ServiceState::Running,
-            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::default(),
-            process_id: None,
-        });
+        if let Ok(mut guard) = handle_slot.lock() {
+            *guard = Some(status_handle);
+        }
+        let _ = status_handle.set_service_status(status(
+            ServiceState::Running,
+            0,
+            Duration::default(),
+        ));
 
-        run_server(shutdown);
+        let ok = run_server(shutdown);
 
-        let _ = status_handle.set_service_status(ServiceStatus {
+        // Ненулевой код — Windows перезапустит службу по правилу восстановления.
+        let _ = status_handle.set_service_status(status(
+            ServiceState::Stopped,
+            if ok { 0 } else { 1 },
+            Duration::default(),
+        ));
+    }
+
+    fn status(state: ServiceState, code: u32, wait_hint: Duration) -> ServiceStatus {
+        ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
-            current_state: ServiceState::Stopped,
-            controls_accepted: ServiceControlAccept::empty(),
-            exit_code: ServiceExitCode::Win32(0),
+            current_state: state,
+            controls_accepted: if state == ServiceState::Running {
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code: ServiceExitCode::Win32(code),
             checkpoint: 0,
-            wait_hint: Duration::default(),
+            wait_hint,
             process_id: None,
-        });
+        }
     }
 }
 
@@ -735,7 +883,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--console") {
         let shutdown = Arc::new(AtomicBool::new(false));
-        run_server(shutdown);
+        let _ = run_server(shutdown);
         return;
     }
 
@@ -744,13 +892,13 @@ fn main() {
         if win_svc::start_dispatcher().is_err() {
             // Fallback for direct launch
             let shutdown = Arc::new(AtomicBool::new(false));
-            run_server(shutdown);
+            let _ = run_server(shutdown);
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         let shutdown = Arc::new(AtomicBool::new(false));
-        run_server(shutdown);
+        let _ = run_server(shutdown);
     }
 }

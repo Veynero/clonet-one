@@ -20,7 +20,7 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 - **Editorial OLED Monochrome дизайн:**
   - Глубокий чёрный OLED-интерфейс, белая типографика, монохромные бейджи и цветные акценты исключительно от флагов стран (плавный GPU-градиент в фоне + круглые SVG-флаги).
   - Полупрозрачная сворачивающаяся боковая панель по наведению, перетаскивание `.conf` / вставка ключей с главного экрана, статистика трафика и сессии, просмотр внешнего IP по клику, контекстное меню серверов по ПКМ и опциональный падающий снег.
-- **Умный импорт:** автоматически распознаёт HTTPS-подписки, `vless://`, `amneziawg://`, `awg://`, `vpn://` и `.conf` файлы (через буфер обмена `Ctrl+V`, выбор файла или drag-and-drop).
+- **Умный импорт:** автоматически распознаёт HTTPS-подписки, `vless://`, `amneziawg://`, `awg://`, `vpn://`, `wireguard://` и `.conf` файлы (через буфер обмена `Ctrl+V`, выбор файла или drag-and-drop).
 - **Журнал диагностики и реальный трафик:** встроенный просмотрщик логов ядер (`sing-box`, `awg-wireproxy`, `amneziawg`) с фильтрацией по уровню и реальный счётчик RX/TX через Windows `GetIfTable2`.
 - **Фоновая служба `Clonet One Service`:** запуск туннелей без постоянных запросов UAC и всплывающих окон консоли.
 
@@ -39,7 +39,7 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 
 Скачайте `Clonet-One-setup.exe` со страницы [Releases](https://github.com/Veynero/clonet-one/releases) и запустите установщик. Он автоматически установит приложение и фоновую службу `Clonet One Service`.
 
-- Latest `v0.3.0` SHA-256: `134565261DFF447A38A7F90F7090C1D8FEE75551360621254351B7175E0A4C5B`
+- Latest `v0.3.1` SHA-256: `08D9BBF7951559CD9FB776BAB26C0028DBCB4477F3A14127797731F87553802D`
 - Подробный список изменений: [CHANGELOG.md](CHANGELOG.md)
 
 ## Архитектура / Architecture
@@ -51,7 +51,14 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 
 ## Сборка из исходников / Build from source
 
-Перед сборкой поместите бинарники ядер (`sing-box.exe`, `amneziawg.exe`, `awg-wireproxy.exe`, `wintun.dll`) и собранный `clonet-service.exe` в `src-tauri/cores/`.
+Перед сборкой поместите бинарники ядер (`sing-box.exe`, `amneziawg.exe`, `awg.exe`, `awg-wireproxy.exe`, `wintun.dll`) в `src-tauri/cores/`. Затем соберите службу и положите её туда же. Если забыть этот шаг, в установщик попадёт старая служба:
+
+```powershell
+cd src-tauri
+cargo build --release --bin clonet-service
+copy target\release\clonet-service.exe cores\
+cd ..
+```
 
 ```powershell
 npm.cmd install

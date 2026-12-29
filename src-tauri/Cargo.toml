@@ -1,6 +1,6 @@
 [package]
 name = "clonet-vpn"
-version = "0.3.0"
+version = "0.3.1"
 description = "Clonet One desktop client"
 edition = "2021"
 default-run = "clonet-vpn"
@@ -32,6 +32,7 @@ sha2 = "0.10"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"
@@ -40,4 +41,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Security_Cryptography",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
 ] }

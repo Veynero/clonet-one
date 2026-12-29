@@ -4,8 +4,9 @@ import type { Clonet } from "../hooks/useClonet";
 import type { ServerProfile } from "../types";
 import { Flag } from "../components/Flag";
 import { ClonetMark, ProtocolBadge } from "../components/ui";
-import { formatSpeed, formatTimer, splitServerName } from "../lib/format";
+import { formatSpeed, formatTimer, plural, splitServerName } from "../lib/format";
 import { WindowControls } from "../App";
+import { getExternalIp } from "../api";
 
 type Filter = "all" | "vless" | "amneziawg";
 
@@ -25,7 +26,7 @@ function EmptyStart({ c }: { c: Clonet }) {
       const text = e.clipboardData?.getData("text");
       if (text && text.trim()) {
         e.preventDefault();
-        void c.importConfig(text);
+        if (!c.busyImport) void c.importConfig(text);
       }
     };
     const onEnter = (e: DragEvent) => {
@@ -49,7 +50,7 @@ function EmptyStart({ c }: { c: Clonet }) {
         const reader = new FileReader();
         reader.onload = () => {
           const body = typeof reader.result === "string" ? reader.result : "";
-          if (body.trim()) void c.importConfig(body, file.name.replace(/\.conf$/i, ""));
+          if (body.trim()) void c.importConfig(body, file.name.replace(/\.[^.]+$/, ""));
         };
         reader.readAsText(file);
         return;
@@ -91,7 +92,7 @@ function EmptyStart({ c }: { c: Clonet }) {
     const reader = new FileReader();
     reader.onload = () => {
       const body = typeof reader.result === "string" ? reader.result : "";
-      if (body.trim()) void c.importConfig(body, file.name.replace(/\.conf$/i, ""));
+      if (body.trim()) void c.importConfig(body, file.name.replace(/\.[^.]+$/, ""));
     };
     reader.readAsText(file);
   }
@@ -217,7 +218,9 @@ export function HomeView({ c }: { c: Clonet }) {
     : c.isConnected
       ? "Отключить"
       : c.isBusy
-        ? "Подключаюсь…"
+        ? state === "disconnecting"
+          ? "Отключаюсь…"
+          : "Подключаюсь…"
         : "Подключиться";
 
   async function toggleIp() {
@@ -229,17 +232,17 @@ export function HomeView({ c }: { c: Clonet }) {
     if (ipText) return;
     setIpText("…");
     try {
-      const res = await fetch("https://api.ipify.org?format=json");
-      const data = (await res.json()) as { ip?: string };
-      setIpText(data.ip ?? "недоступен");
+      setIpText(await getExternalIp());
     } catch {
-      setIpText("недоступен");
+      // Не запоминаем неудачу: следующий клик попробует снова.
+      setIpText(null);
+      setIpShown(false);
+      c.pushToast("error", "Не удалось узнать внешний IP");
     }
   }
 
   const ruleCount = c.rules.apps.length;
-  const ruleWord =
-    ruleCount === 1 ? "приложение" : ruleCount >= 2 && ruleCount <= 4 ? "приложения" : "приложений";
+  const ruleWord = plural(ruleCount, "приложение", "приложения", "приложений");
 
   return (
     <div className="view home-oled">
@@ -265,6 +268,14 @@ export function HomeView({ c }: { c: Clonet }) {
           {c.isBusy && <span className="cta-spin" aria-hidden="true" />}
           {cta}
         </button>
+
+        {c.needsSwitch && (
+          <button type="button" className="route-link" onClick={() => void c.disconnect()}>
+            <span>
+              Сейчас: <b>{c.vpn.active_server_name ?? "другой сервер"}</b> · отключить
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -406,7 +417,7 @@ export function HomeView({ c }: { c: Clonet }) {
           role="menu"
           style={{
             left: Math.min(ctx.x, window.innerWidth - 190),
-            top: Math.min(ctx.y, window.innerHeight - 150),
+            top: Math.min(ctx.y, window.innerHeight - 190),
           }}
         >
           <button
@@ -436,6 +447,19 @@ export function HomeView({ c }: { c: Clonet }) {
             }}
           >
             Управление подпиской
+          </button>
+          <div className="srv-ctx-sep" />
+          <button
+            type="button"
+            className="danger"
+            disabled={c.isBusy}
+            onClick={() => {
+              const target = ctx.server;
+              setCtx(null);
+              void c.removeServer(target);
+            }}
+          >
+            Удалить
           </button>
         </div>
       )}

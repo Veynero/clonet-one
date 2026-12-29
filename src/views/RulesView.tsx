@@ -1,10 +1,66 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Loader2, Lock, Plus, RefreshCw, Search, X } from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
 import type { AppRule } from "../types";
 import { Dialog, Toggle } from "../components/ui";
+import { getAppIcons } from "../api";
 
-function AppIcon({ name }: { name: string }) {
+const iconCache = new Map<string, string | null>();
+
+function useAppIcons(paths: string[]) {
+  const [, setTick] = useState(0);
+
+  const missingKey = useMemo(() => {
+    const uniq = new Set<string>();
+    const missing: string[] = [];
+    for (const raw of paths) {
+      const p = raw.trim();
+      if (!p) continue;
+      const k = p.toLowerCase();
+      if (iconCache.has(k) || uniq.has(k)) continue;
+      uniq.add(k);
+      missing.push(p);
+    }
+    return missing.join("\n");
+  }, [paths]);
+
+  useEffect(() => {
+    if (!missingKey) return;
+    const batch = missingKey.split("\n");
+    let cancelled = false;
+    void getAppIcons(batch)
+      .then((map) => {
+        for (const p of batch) {
+          const k = p.toLowerCase();
+          iconCache.set(k, map[k] ?? null);
+        }
+        if (!cancelled) setTick((t) => t + 1);
+      })
+      .catch(() => {
+        for (const p of batch) {
+          iconCache.set(p.toLowerCase(), null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [missingKey]);
+
+  return (path: string): string | null => {
+    const p = path.trim();
+    if (!p) return null;
+    return iconCache.get(p.toLowerCase()) ?? null;
+  };
+}
+
+function AppIcon({ name, icon }: { name: string; icon?: string | null }) {
+  if (icon) {
+    return (
+      <span className="app-icon has-img">
+        <img src={icon} alt="" className="app-icon-img" />
+      </span>
+    );
+  }
   return <span className="app-icon">{(name[0] || "A").toUpperCase()}</span>;
 }
 
@@ -38,6 +94,9 @@ function AppPicker({ c }: { c: Clonet }) {
       .slice(0, 80);
   }, [c.apps, q]);
 
+  const listPaths = useMemo(() => list.map((a) => a.path), [list]);
+  const getIcon = useAppIcons(listPaths);
+
   const running = list.filter((a) => a.running);
   const installed = list.filter((a) => !a.running);
   const added = (a: { path: string; name: string }) =>
@@ -53,7 +112,7 @@ function AppPicker({ c }: { c: Clonet }) {
         onClick={() => !has && c.addRule({ name: a.name, path: a.path, match_mode: "path" })}
         disabled={has}
       >
-        <AppIcon name={a.label} />
+        <AppIcon name={a.label} icon={getIcon(a.path)} />
         <span className="pick-text">
           <span className="pick-name">{a.label}</span>
           <span className="pick-path" title={a.path}>
@@ -142,6 +201,17 @@ function AppPicker({ c }: { c: Clonet }) {
 export function RulesView({ c }: { c: Clonet }) {
   const locked = c.isConnected || c.isBusy;
 
+  const resolvedRulePaths = useMemo(
+    () =>
+      c.rules.apps.map((r) => {
+        if (r.path) return r.path;
+        const lower = r.name.toLowerCase();
+        return c.apps.find((a) => a.name.toLowerCase() === lower)?.path ?? "";
+      }),
+    [c.rules.apps, c.apps]
+  );
+  const getIcon = useAppIcons(resolvedRulePaths);
+
   return (
     <div className="view page">
       <header className="page-head">
@@ -156,7 +226,7 @@ export function RulesView({ c }: { c: Clonet }) {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void c.toggleConnect()}
+            onClick={() => void c.disconnect()}
             disabled={c.isBusy}
           >
             Отключить
@@ -208,7 +278,7 @@ export function RulesView({ c }: { c: Clonet }) {
             <ul className="rule-list">
               {c.rules.apps.map((r, idx) => (
                 <li key={`${r.path || r.name}-${idx}`}>
-                  <AppIcon name={r.name} />
+                  <AppIcon name={r.name} icon={getIcon(resolvedRulePaths[idx] ?? "")} />
                   <span className="pick-text">
                     <span className="pick-name">{r.name}</span>
                     <span className="pick-path" title={r.path}>

@@ -32,14 +32,25 @@ pub fn get_device_headers(app_data_dir: &Path) -> DeviceHeaders {
         .map(|b| format!("{:02x}", b))
         .collect::<String>();
 
-    let model = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows-PC".to_string());
-    let os_version = read_windows_version().unwrap_or_else(|| "10/11".to_string());
+    let model = header_safe(&std::env::var("COMPUTERNAME").unwrap_or_default(), "Windows-PC");
+    let os_version = header_safe(&read_windows_version().unwrap_or_default(), "10/11");
 
     DeviceHeaders {
         hwid,
         os: "Windows".to_string(),
         os_version,
         model,
+    }
+}
+
+/// Заголовок HTTP не принимает кириллицу: на компьютере с именем «Иван-ПК» подписка
+/// вообще не загружалась.
+fn header_safe(value: &str, fallback: &str) -> String {
+    let clean = value.trim();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        fallback.to_string()
+    } else {
+        clean.to_string()
     }
 }
 
@@ -113,4 +124,15 @@ fn read_or_create_fallback_id(app_data_dir: &Path) -> Option<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let _ = fs::write(&path, &id);
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_safe;
+
+    #[test]
+    fn cyrillic_computer_name() {
+        assert_eq!(header_safe("ИВАН-ПК", "Windows-PC"), "Windows-PC");
+        assert_eq!(header_safe("DESKTOP-1", "Windows-PC"), "DESKTOP-1");
+    }
 }

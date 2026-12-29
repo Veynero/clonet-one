@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  clearSavedSubscription,
+  clearSubscription,
   connectVpn,
+  deleteServer,
   disconnectVpn,
   discoverApps,
   fetchSubscription,
@@ -10,10 +11,12 @@ import {
   importManualConfig,
   loadSavedSubscription,
   onVpnStatusChanged,
+  onWindowVisible,
   pingActiveTunnel,
   readLogs,
+  removeSubscriptionOnly as removeSubscriptionOnlyApi,
 } from "../api";
-import { detectLogLevel, maskSensitive, type LogLevel } from "../lib/format";
+import { detectLogLevel, isWebLink, maskSensitive, type LogLevel } from "../lib/format";
 import type {
   AppRule,
   DiscoveredApp,
@@ -46,7 +49,16 @@ interface RulesState {
 }
 
 const RULES_KEY = "clonet_rules_v2";
+const SELECTED_KEY = "clonet_selected";
 const SPEED_HISTORY = 48;
+
+function loadSelected(): string | null {
+  try {
+    return localStorage.getItem(SELECTED_KEY);
+  } catch {
+    return null;
+  }
+}
 
 function loadRules(): RulesState {
   try {
@@ -111,9 +123,13 @@ export function useClonet() {
   const [theme, setThemeState] = useState<ThemeMode>(loadTheme);
   const [snow, setSnowState] = useState<boolean>(loadSnow);
   const [rules, setRules] = useState<RulesState>(loadRules);
+  const [visible, setVisible] = useState(true);
+  const visibleRef = useRef(true);
   const [now, setNow] = useState(() => Date.now());
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const [events, setEvents] = useState<JournalLine[]>([]);
+
+  const eventNo = useRef(0);
 
   // Live traffic
   const [speed, setSpeed] = useState({ down: 0, up: 0 });
@@ -143,32 +159,53 @@ export function useClonet() {
 
   const logEvent = useCallback((level: LogLevel, text: string) => {
     const ts = Date.now();
+    const n = ++eventNo.current;
     setEvents((prev) =>
-      [...prev, { key: `app-${ts}-${prev.length}`, source: "app", level, text, ts }].slice(-200)
+      [...prev, { key: `app-${n}`, source: "app", level, text, ts }].slice(-200)
     );
   }, []);
 
   // ───────── boot ─────────
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let gone = false;
     (async () => {
       try {
+        // Подписываемся до запроса состояния, чтобы не пропустить смену между ними.
+        const off = await onVpnStatusChanged((next) => setVpn(next));
+        if (gone) off();
+        else unlisten = off;
         const [saved, status] = await Promise.all([loadSavedSubscription(), getVpnStatus()]);
         setVpn(status);
-        if (status.state === "connected") setConnectedAt(Date.now());
         if (saved) {
           setSub(saved);
-          setSelectedId(status.active_server_id ?? saved.servers[0]?.id ?? null);
+          const last = loadSelected();
+          setSelectedId(
+            status.active_server_id ??
+              (saved.servers.some((s) => s.id === last) ? last : (saved.servers[0]?.id ?? null))
+          );
         }
-        unlisten = await onVpnStatusChanged((next) => setVpn(next));
       } catch (err) {
         pushToast("error", String(err));
       } finally {
         setBooting(false);
       }
     })();
-    return () => unlisten?.();
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   }, [pushToast]);
+
+  // Последний выбранный сервер переживает перезапуск.
+  useEffect(() => {
+    if (!selectedId) return;
+    try {
+      localStorage.setItem(SELECTED_KEY, selectedId);
+    } catch {
+      // ignore
+    }
+  }, [selectedId]);
 
   // ───────── theme (locked to OLED dark monochrome) ─────────
   useEffect(() => {
@@ -190,10 +227,29 @@ export function useClonet() {
 
   // Pause CSS animations while the window is hidden to the tray.
   useEffect(() => {
-    const sync = () => document.body.classList.toggle("is-hidden", document.hidden);
+    let shown = true;
+    let gone = false;
+    let off: (() => void) | undefined;
+    const sync = () => {
+      const on = shown && !document.hidden;
+      visibleRef.current = on;
+      setVisible(on);
+      document.body.classList.toggle("is-hidden", !on);
+    };
     sync();
     document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
+    void onWindowVisible((v) => {
+      shown = v;
+      sync();
+    }).then((f) => {
+      if (gone) f();
+      else off = f;
+    });
+    return () => {
+      gone = true;
+      off?.();
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
 
   // ───────── connection lifecycle ─────────
@@ -203,28 +259,35 @@ export function useClonet() {
     prevState.current = vpn.state;
     if (before === vpn.state) return;
     if (vpn.state === "connected") {
-      setConnectedAt(Date.now());
+      setConnectedAt(vpn.connected_at ?? Date.now());
+      setNow(Date.now());
       lastSample.current = null;
       baseSample.current = null;
       setHistory(Array(SPEED_HISTORY).fill(0));
       setTotals({ down: 0, up: 0 });
       setSpeed({ down: 0, up: 0 });
       logEvent("info", `Подключено: ${vpn.active_server_name ?? "—"}`);
-    } else if (before === "connected") {
+      return;
+    }
+    if (before === "connected") {
       setConnectedAt(null);
       setSpeed({ down: 0, up: 0 });
-      logEvent("info", "Отключено");
-    } else if (vpn.state === "error" && vpn.message) {
-      logEvent("error", vpn.message);
     }
-  }, [vpn.state, vpn.active_server_name, vpn.message, logEvent]);
+    if (vpn.state === "error" && vpn.message) {
+      logEvent("error", vpn.message);
+      // Туннель упал сам: об этом надо сказать сразу, а не только сменить надпись.
+      if (before === "connected") pushToast("error", vpn.message);
+    } else if (vpn.state === "disconnected") {
+      logEvent("info", "Отключено");
+    }
+  }, [vpn.state, vpn.active_server_name, vpn.message, vpn.connected_at, logEvent, pushToast]);
 
   // 1 Hz clock + real traffic counters, only while connected and visible.
   useEffect(() => {
     if (!isConnected) return;
     let stopped = false;
     const tick = async () => {
-      if (stopped || document.hidden) return;
+      if (stopped || !visibleRef.current) return;
       setNow(Date.now());
       try {
         const s = await getTraffic();
@@ -287,18 +350,36 @@ export function useClonet() {
     }
   }, [isConnected, activeServerId, logEvent]);
 
+  /** Настоящее состояние после ошибки: туннель мог остаться включённым. */
+  const syncStatus = useCallback(async (message: string) => {
+    try {
+      const real = await getVpnStatus();
+      setVpn(real.state === "disconnected" ? { ...IDLE, state: "error", message } : real);
+    } catch {
+      setVpn({ ...IDLE, state: "error", message });
+    }
+  }, []);
+
+  const disconnect = useCallback(async (): Promise<boolean> => {
+    if (isBusy) return false;
+    setVpn((p) => ({ ...p, state: "disconnecting" }));
+    try {
+      setVpn(await disconnectVpn());
+      return true;
+    } catch (err) {
+      pushToast("error", String(err));
+      await syncStatus(String(err));
+      return false;
+    }
+  }, [isBusy, pushToast, syncStatus]);
+
   const toggleConnect = useCallback(async () => {
-    if (!selectedServer || isBusy) return;
+    if (isBusy) return;
     if (isConnected && !needsSwitch) {
-      setVpn((p) => ({ ...p, state: "disconnecting" }));
-      try {
-        setVpn(await disconnectVpn());
-      } catch (err) {
-        setVpn((p) => ({ ...p, state: "error", message: String(err) }));
-        pushToast("error", String(err));
-      }
+      await disconnect();
       return;
     }
+    if (!selectedServer) return;
     setVpn({
       state: "connecting",
       active_server_id: selectedServer.id,
@@ -330,10 +411,20 @@ export function useClonet() {
         }, 700);
       }
     } catch (err) {
-      setVpn({ ...IDLE, state: "error", message: String(err) });
       pushToast("error", String(err));
+      await syncStatus(String(err));
     }
-  }, [selectedServer, isBusy, isConnected, needsSwitch, rules, pushToast, logEvent]);
+  }, [
+    selectedServer,
+    isBusy,
+    isConnected,
+    needsSwitch,
+    rules,
+    pushToast,
+    logEvent,
+    disconnect,
+    syncStatus,
+  ]);
 
   const importConfig = useCallback(
     async (raw: string, title?: string): Promise<boolean> => {
@@ -345,16 +436,24 @@ export function useClonet() {
       setBusyImport(true);
       try {
         const info =
-          text.startsWith("http://") || text.startsWith("https://")
+          isWebLink(text)
             ? await fetchSubscription(text)
             : await importManualConfig(text, title);
+        const had = new Set(sub?.servers.map((s) => s.id));
+        const fresh = info.servers.filter((s) => !had.has(s.id));
         setSub(info);
+        // Сразу выбираем то, что человек только что добавил.
         setSelectedId((cur) =>
-          cur && info.servers.some((s) => s.id === cur) ? cur : (info.servers[0]?.id ?? null)
+          fresh.length > 0
+            ? fresh[0].id
+            : cur && info.servers.some((s) => s.id === cur)
+              ? cur
+              : (info.servers[0]?.id ?? null)
         );
-        setPingMap({});
-        logEvent("info", `Добавлено локаций: ${info.servers.length}`);
-        pushToast("success", `Добавлено локаций: ${info.servers.length}`);
+        const done =
+          fresh.length > 0 ? `Добавлено локаций: ${fresh.length}` : "Эти подключения уже есть";
+        logEvent("info", done);
+        pushToast(fresh.length > 0 ? "success" : "info", done);
         return true;
       } catch (err) {
         pushToast("error", String(err));
@@ -364,11 +463,11 @@ export function useClonet() {
         setBusyImport(false);
       }
     },
-    [pushToast, logEvent]
+    [pushToast, logEvent, sub]
   );
 
   const refreshSub = useCallback(async () => {
-    if (!sub || busyImport) return;
+    if (!sub?.url || busyImport) return;
     setBusyImport(true);
     try {
       const info = await fetchSubscription(sub.url);
@@ -385,19 +484,97 @@ export function useClonet() {
     }
   }, [sub, busyImport, pushToast, logEvent]);
 
+  // Подписка обновляется сама, когда сервер просил (по умолчанию раз в 12 часов).
+  const autoTried = useRef(0);
+  useEffect(() => {
+    if (!sub?.url) return;
+    const every = Math.max(1, sub.update_interval_hours ?? 12) * 3_600_000;
+    const check = async () => {
+      const t = Date.now();
+      if (t - sub.fetched_at < every || t - autoTried.current < 1_800_000) return;
+      autoTried.current = t;
+      try {
+        const info = await fetchSubscription(sub.url);
+        setSub(info);
+        logEvent("info", "Подписка обновлена автоматически");
+      } catch {
+        // Нет сети — попробуем позже, старый список остаётся.
+      }
+    };
+    void check();
+    const id = window.setInterval(() => void check(), 600_000);
+    return () => window.clearInterval(id);
+  }, [sub, logEvent]);
+
   const removeConnections = useCallback(async () => {
+    // Пока туннель жив или файл не удалён, список не очищаем: он вернулся бы сам.
+    if (isConnected && !(await disconnect())) return;
     try {
-      if (isConnected) await disconnectVpn();
-      await clearSavedSubscription();
+      await clearSubscription();
     } catch (err) {
       pushToast("error", String(err));
+      return;
     }
     setVpn(IDLE);
     setSub(null);
     setSelectedId(null);
     setPingMap({});
     logEvent("info", "Подключения удалены");
-  }, [isConnected, pushToast, logEvent]);
+  }, [isConnected, disconnect, pushToast, logEvent]);
+
+  const removeServer = useCallback(
+    async (server: ServerProfile) => {
+      if (isBusy) return;
+      if (isConnected && vpn.active_server_id === server.id) {
+        if (!(await disconnect())) return;
+      }
+      let next: SubscriptionInfo | null;
+      try {
+        next = await deleteServer(server.id);
+      } catch (err) {
+        pushToast("error", String(err));
+        return;
+      }
+      setSub(next);
+      setSelectedId((cur) => {
+        if (!next) return null;
+        return cur && next.servers.some((s) => s.id === cur)
+          ? cur
+          : (next.servers[0]?.id ?? null);
+      });
+      setPingMap((prev) => {
+        const copy = { ...prev };
+        delete copy[server.id];
+        return copy;
+      });
+      logEvent("info", `Удалено: ${server.name}`);
+      pushToast("info", `Удалено: ${server.name}`);
+    },
+    [isBusy, isConnected, vpn.active_server_id, disconnect, pushToast, logEvent]
+  );
+
+  const removeSubscriptionOnly = useCallback(async () => {
+    if (isBusy) return;
+    const activeSrv = sub?.servers.find((s) => s.id === vpn.active_server_id);
+    const activeWillBeRemoved = Boolean(isConnected && activeSrv && !activeSrv.manual);
+    if (activeWillBeRemoved && !(await disconnect())) return;
+    let next: SubscriptionInfo | null;
+    try {
+      next = await removeSubscriptionOnlyApi();
+    } catch (err) {
+      pushToast("error", String(err));
+      return;
+    }
+    setSub(next);
+    setSelectedId((cur) => {
+      if (!next) return null;
+      return cur && next.servers.some((s) => s.id === cur)
+        ? cur
+        : (next.servers[0]?.id ?? null);
+    });
+    logEvent("info", "Подписка удалена");
+    pushToast("info", "Подписка удалена");
+  }, [isBusy, sub, vpn.active_server_id, isConnected, disconnect, pushToast, logEvent]);
 
   // ───────── rules ─────────
   const saveRules = useCallback((next: RulesState) => {
@@ -441,7 +618,8 @@ export function useClonet() {
     [rules, saveRules]
   );
 
-  // App discovery: first scan on open, then silent refresh every 3 s while open.
+  // App discovery: first scan on open, then silent refresh every 8 s while open
+  // (каждый проход запускает PowerShell — раз в 3 с заметно грузил слабые ПК).
   const scanApps = useCallback(async (silent: boolean) => {
     if (!silent) setAppsLoading(true);
     try {
@@ -456,10 +634,12 @@ export function useClonet() {
   useEffect(() => {
     if (!pickerOpen) return;
     let active = true;
-    let inFlight = false;
-    void scanApps(apps.length > 0);
+    let inFlight = true;
+    void scanApps(apps.length > 0).finally(() => {
+      inFlight = false;
+    });
     const id = window.setInterval(async () => {
-      if (!active || inFlight || document.hidden) return;
+      if (!active || inFlight || !visibleRef.current) return;
       inFlight = true;
       try {
         const list = await discoverApps();
@@ -469,7 +649,7 @@ export function useClonet() {
       } finally {
         inFlight = false;
       }
-    }, 3000);
+    }, 8000);
     return () => {
       active = false;
       window.clearInterval(id);
@@ -525,7 +705,11 @@ export function useClonet() {
     importConfig,
     refreshSub,
     removeConnections,
+    removeServer,
+    removeSubscriptionOnly,
     toggleConnect,
+    disconnect,
+    visible,
     sessionSec,
     speed,
     history,

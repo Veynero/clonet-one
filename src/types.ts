@@ -8,6 +8,8 @@ export interface ServerProfile {
   address: string;
   port: number;
   raw: string;
+  /** Добавлен вручную, а не из подписки. */
+  manual?: boolean;
 }
 
 export interface SubscriptionInfo {
@@ -25,7 +27,7 @@ export interface SubscriptionInfo {
   update_interval_hours: number | null;
   hwid: string;
   servers: ServerProfile[];
-  raw_amnezia_configs: { name: string; content: string }[];
+  raw_amnezia_configs: { name: string; content: string; manual?: boolean }[];
   fetched_at: number;
 }
 
@@ -64,6 +66,8 @@ export interface VpnStatus {
   active_server_name: string | null;
   active_protocol: ProtocolType | null;
   message: string | null;
+  /** Время подключения, мс Unix. */
+  connected_at?: number | null;
 }
 
 export interface TrafficSample {

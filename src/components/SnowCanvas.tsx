@@ -52,14 +52,18 @@ export function SnowCanvas({ enabled }: { enabled: boolean }) {
     const flakes = Array.from({ length: 48 }, () => make(true));
     window.addEventListener("resize", resize);
 
-    const tick = () => {
+    let last = performance.now();
+    const tick = (t: number) => {
+      // Скорость не зависит от частоты экрана: на 144 Гц снег падал в 2,4 раза быстрее.
+      const k = Math.min(3, Math.max(0, (t - last) / (1000 / 60)));
+      last = t;
       if (!document.hidden) {
         ctx.clearRect(0, 0, w, h);
         for (let i = 0; i < flakes.length; i++) {
           const f = flakes[i];
-          f.d += f.ds;
-          f.x += f.vx + Math.sin(f.d) * 0.22;
-          f.y += f.vy;
+          f.d += f.ds * k;
+          f.x += (f.vx + Math.sin(f.d) * 0.22) * k;
+          f.y += f.vy * k;
           if (f.y > h + 8) flakes[i] = make(false);
           if (f.x < -8) f.x = w + 8;
           if (f.x > w + 8) f.x = -8;

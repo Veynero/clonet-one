@@ -96,6 +96,16 @@ export async function clearSubscription(): Promise<void> {
   return invoke<void>("clear_subscription");
 }
 
+export async function deleteServer(serverId: string): Promise<SubscriptionInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<SubscriptionInfo | null>("delete_server", { serverId });
+}
+
+export async function removeSubscriptionOnly(): Promise<SubscriptionInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<SubscriptionInfo | null>("remove_subscription_only");
+}
+
 export async function getVpnStatus(): Promise<VpnStatus> {
   if (!isTauri()) {
     return {
@@ -152,6 +162,11 @@ export async function discoverApps(): Promise<DiscoveredApp[]> {
   return invoke<DiscoveredApp[]>("discover_apps");
 }
 
+export async function getAppIcons(paths: string[]): Promise<Record<string, string>> {
+  if (!isTauri() || paths.length === 0) return {};
+  return invoke<Record<string, string>>("get_app_icons", { paths });
+}
+
 export async function disconnectVpn(): Promise<VpnStatus> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 300));
@@ -180,6 +195,21 @@ export async function pingActiveTunnel(): Promise<number | null> {
   return invoke<number | null>("ping_active_tunnel");
 }
 
+/** Внешний IP через туннель (запрос делает само приложение, а не окно). */
+export async function getExternalIp(): Promise<string> {
+  if (!isTauri()) {
+    const res = await fetch("https://api.ipify.org");
+    return (await res.text()).trim();
+  }
+  return invoke<string>("get_external_ip");
+}
+
+/** Окно спрятано в трей или снова показано. */
+export async function onWindowVisible(cb: (visible: boolean) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<boolean>("window-visible", (event) => cb(event.payload));
+}
+
 export async function quitApp(): Promise<void> {
   if (!isTauri()) return;
   return invoke<void>("quit_app");
@@ -197,11 +227,6 @@ export async function readLogs(): Promise<LogLine[]> {
     ];
   }
   return invoke<LogLine[]>("read_logs");
-}
-
-export async function clearSavedSubscription(): Promise<void> {
-  if (!isTauri()) return;
-  return invoke<void>("clear_subscription");
 }
 
 export async function openExternal(url: string): Promise<void> {
@@ -229,6 +254,6 @@ export const windowControls = {
   isMaximized: async (): Promise<boolean> =>
     isTauri() ? getCurrentWindow().isMaximized() : false,
   hide: async () => {
-    if (isTauri()) await getCurrentWindow().hide();
+    if (isTauri()) await invoke<void>("hide_window");
   },
 };

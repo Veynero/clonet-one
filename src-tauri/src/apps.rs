@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -31,9 +35,9 @@ $result = New-Object System.Collections.Generic.List[object]
 
 function Add-AppItem([string]$label, [string]$rawPath, [bool]$running) {
     if ([string]::IsNullOrWhiteSpace($rawPath)) { return }
-    $p = $rawPath.Trim().Trim('"')
-    $comma = $p.IndexOf(',')
-    if ($comma -gt 0) { $p = $p.Substring(0, $comma).Trim().Trim('"') }
+    $p = [Environment]::ExpandEnvironmentVariables($rawPath.Trim())
+    # "C:\App\app.exe",0 — номер значка в конце; запятая в имени папки не мешает
+    $p = ($p -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
     if ($p -notmatch '\.exe$') { return }
     $key = $p.ToLowerInvariant()
     if ($key -match '\\windows\\(system32|syswow64|winsxs)\\') { return }
@@ -158,7 +162,10 @@ $sorted | ConvertTo-Json -Compress -Depth 2
         .output()
         .map_err(|e| format!("Не удалось просканировать приложения: {e}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_string();
     if stdout.is_empty() {
         return Ok(vec![]);
     }
@@ -177,4 +184,135 @@ $sorted | ConvertTo-Json -Compress -Depth 2
 #[cfg(not(target_os = "windows"))]
 pub fn discover_apps() -> Result<Vec<DiscoveredApp>, String> {
     Ok(vec![])
+}
+
+static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+const MAX_CACHE_ENTRIES: usize = 512;
+const MAX_BATCH_PATHS: usize = 100;
+
+fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+    ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn get_app_icons(paths: Vec<String>) -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut seen_missing = std::collections::HashSet::new();
+
+    {
+        let cache = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for raw in &paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            if let Some(cached) = cache.get(&key) {
+                if let Some(url) = cached {
+                    result.insert(key, url.clone());
+                }
+                continue;
+            }
+            if missing.len() >= MAX_BATCH_PATHS || !seen_missing.insert(key.clone()) {
+                continue;
+            }
+            if key.ends_with(".exe") && Path::new(trimmed).is_file() {
+                missing.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if missing.is_empty() {
+        return result;
+    }
+
+    let extracted = extract_icons_windows(&missing);
+
+    {
+        let mut cache = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for path in &missing {
+            let key = path.to_lowercase();
+            let val = extracted.get(&key).cloned();
+            if let Some(ref url) = val {
+                result.insert(key.clone(), url.clone());
+            }
+            if cache.len() < MAX_CACHE_ENTRIES {
+                cache.insert(key, val);
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn extract_icons_windows(paths: &[String]) -> HashMap<String, String> {
+    let ps_script = r#"
+Add-Type -AssemblyName System.Drawing
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$out = @{}
+while (($p = [Console]::In.ReadLine()) -ne $null) {
+    $p = $p.Trim()
+    if (-not $p -or -not [System.IO.File]::Exists($p)) { continue }
+    try {
+        $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($p)
+        if ($ico) {
+            $bmp = $ico.ToBitmap()
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $out[$p.ToLowerInvariant()] = 'data:image/png;base64,' + [Convert]::ToBase64String($ms.ToArray())
+            $ms.Dispose(); $bmp.Dispose(); $ico.Dispose()
+        }
+    } catch {}
+}
+if ($out.Count -eq 0) { '{}' } else { $out | ConvertTo-Json -Compress }
+"#;
+
+    let mut child = match Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            ps_script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return HashMap::new(),
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        for p in paths {
+            let _ = writeln!(stdin, "{p}");
+        }
+        drop(stdin);
+    }
+
+    let output = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(_) => return HashMap::new(),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_string();
+    if stdout.is_empty() || stdout == "{}" {
+        return HashMap::new();
+    }
+
+    serde_json::from_str::<HashMap<String, String>>(&stdout).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_icons_windows(_paths: &[String]) -> HashMap<String, String> {
+    HashMap::new()
 }

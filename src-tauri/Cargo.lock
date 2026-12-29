@@ -491,10 +491,11 @@ dependencies = [
 
 [[package]]
 name = "clonet-vpn"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
