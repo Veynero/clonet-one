@@ -145,9 +145,7 @@ function EmptyStart({ c }: { c: Clonet }) {
         </div>
 
         <footer className="start-foot">
-          <button type="button" className="start-link" onClick={() => c.setTab("connections")}>
-            Уже есть подписка clonet.vpn?
-          </button>
+          <span />
           <span>powered by clonet.vpn</span>
         </footer>
 

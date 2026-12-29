@@ -60,7 +60,7 @@ export default function App() {
 
   const stateLabel =
     c.vpn.state === "connected"
-      ? "Защищено"
+      ? "Подключено"
       : c.vpn.state === "connecting"
         ? "Подключение…"
         : c.vpn.state === "disconnecting"
@@ -113,7 +113,6 @@ export default function App() {
             </button>
             <span className="rail-meta">
               <span>v{APP_VERSION}</span>
-              <span>clonet.vpn</span>
             </span>
           </div>
         </aside>
