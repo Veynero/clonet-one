@@ -75,4 +75,4 @@ npm.cmd run tauri build -- --bundles nsis   # Windows NSIS installer
 
 ## License
 
-[MIT](LICENSE) © 2026 Veynero
+[GNU GPL-3.0](LICENSE) © 2026 Veynero
