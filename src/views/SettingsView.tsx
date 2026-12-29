@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, ExternalLink, FileText, LogOut, RefreshCw } from "lucide-react";
 import type { Clonet, JournalLine } from "../hooks/useClonet";
 import { Dialog, Segmented, Toggle } from "../components/ui";
-import { openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
+import { checkUpdate, openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
 import { formatClock, type LogLevel } from "../lib/format";
 
-export const APP_VERSION = "0.3.1";
+export const APP_VERSION = "0.4.0";
 
 type Level = "all" | "warn" | "error";
 
@@ -97,6 +97,24 @@ function Journal({ c, onClose }: { c: Clonet; onClose: () => void }) {
 
 export function SettingsView({ c }: { c: Clonet }) {
   const [journalOpen, setJournalOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+
+  async function onCheckUpdates() {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const res = await checkUpdate();
+      if (res) {
+        window.dispatchEvent(new CustomEvent("clonet-update-found", { detail: res }));
+      } else {
+        c.pushToast("success", `У вас последняя версия (${APP_VERSION})`);
+      }
+    } catch (err) {
+      c.pushToast("error", String(err));
+    } finally {
+      setChecking(false);
+    }
+  }
 
   return (
     <div className="view page oled-settings">
@@ -133,6 +151,19 @@ export function SettingsView({ c }: { c: Clonet }) {
             onClick={() => void openExternal(SUPPORT_URL)}
           >
             <ExternalLink size={14} /> Telegram
+          </button>
+        </div>
+        <div className="row-item">
+          <div className="row-copy">
+            <h2>Обновления</h2>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void onCheckUpdates()}
+            disabled={checking}
+          >
+            <RefreshCw size={14} className={checking ? "spin" : ""} /> Проверить
           </button>
         </div>
         <div className="row-item">

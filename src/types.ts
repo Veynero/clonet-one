@@ -80,3 +80,16 @@ export interface LogLine {
   source: string;
   text: string;
 }
+
+export interface UpdateInfo {
+  version: string;
+  url: string;
+  size: number;
+  sha256: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+}

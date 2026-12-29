@@ -8,6 +8,8 @@ import type {
   ServerProfile,
   SplitTunnelConfig,
   SubscriptionInfo,
+  UpdateInfo,
+  UpdateProgress,
   VpnStatus,
 } from "./types";
 
@@ -242,6 +244,26 @@ export const REPO_URL = "https://github.com/Veynero/clonet-one";
 
 export async function openSupportUrl(): Promise<void> {
   return openExternal(SUPPORT_URL);
+}
+
+export async function checkUpdate(): Promise<UpdateInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<UpdateInfo | null>("check_update");
+}
+
+export async function downloadUpdate(url: string, sha256: string | null): Promise<string> {
+  return invoke<string>("download_update", { url, sha256 });
+}
+
+export async function installUpdate(path: string): Promise<void> {
+  return invoke<void>("install_update", { path });
+}
+
+export async function onUpdateProgress(
+  cb: (progress: UpdateProgress) => void
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<UpdateProgress>("update-progress", (event) => cb(event.payload));
 }
 
 export const windowControls = {

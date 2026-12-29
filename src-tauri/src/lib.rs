@@ -7,6 +7,7 @@ mod netstats;
 mod proc;
 mod singbox_config;
 mod subscription;
+mod updater;
 mod vpn;
 
 use std::path::PathBuf;
@@ -307,6 +308,33 @@ fn hide_window(app: AppHandle) {
     hide_main_window(&app);
 }
 
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<updater::UpdateInfo>, String> {
+    let ver = app.package_info().version.to_string();
+    updater::check_update(&ver).await
+}
+
+#[tauri::command]
+async fn download_update(
+    app: AppHandle,
+    url: String,
+    sha256: Option<String>,
+) -> Result<String, String> {
+    updater::download_update(&app, &url, sha256.as_deref()).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, path: String) -> Result<(), String> {
+    // Launch silent NSIS installer helper, disconnect VPN, and exit cleanly
+    updater::launch_silent_installer(&path)?;
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let _ = disconnect_and_sync(&app_clone);
+        app_clone.exit(0);
+    });
+    Ok(())
+}
+
 fn check_web_url(url: &str) -> Result<String, String> {
     let parsed = url::Url::parse(url.trim()).map_err(|_| "Некорректная ссылка".to_string())?;
     match parsed.scheme() {
@@ -428,7 +456,10 @@ pub fn run() {
             get_traffic,
             read_logs,
             quit_app,
-            open_external_url
+            open_external_url,
+            check_update,
+            download_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Clonet.vpn");

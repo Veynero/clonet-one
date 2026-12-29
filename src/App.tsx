@@ -12,6 +12,7 @@ import { useClonet, type Tab } from "./hooks/useClonet";
 import { ClonetMark } from "./components/ui";
 import { FlagSky } from "./components/FlagSky";
 import { SnowCanvas } from "./components/SnowCanvas";
+import { UpdateBar } from "./components/UpdateBar";
 import { windowControls } from "./api";
 import { HomeView } from "./views/HomeView";
 import { ConnectionsView } from "./views/ConnectionsView";
@@ -131,6 +132,8 @@ export default function App() {
           {c.tab === "settings" && <SettingsView c={c} />}
         </main>
       </div>
+
+      <UpdateBar onError={(msg) => c.pushToast("error", msg)} />
 
       <div className="toasts" role="status" aria-live="polite">
         {c.toasts.map((t) => (
