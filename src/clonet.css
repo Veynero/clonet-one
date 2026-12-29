@@ -1670,29 +1670,45 @@ body,
   gap: 8px;
 }
 .rail-status {
-  height: 38px;
-  padding: 0 15px;
-  gap: 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: rgba(255, 255, 255, 0.72);
+  height: 32px;
+  padding: 0 16px;
+  gap: 13px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 12.5px;
+  font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
   justify-content: flex-start;
+  cursor: default;
+  pointer-events: none;
+  user-select: none;
+}
+.rail-status:hover {
+  background: transparent;
 }
 .rail-status.connected {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, 0.90);
+}
+.rail-status.connected .status-dot {
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
+}
+.rail-status.connecting,
+.rail-status.disconnecting {
+  color: rgba(255, 255, 255, 0.72);
 }
 .rail-meta {
   display: flex;
-  justify-content: space-between;
-  padding: 0 10px;
+  justify-content: flex-start;
+  padding: 0 16px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.34);
   white-space: nowrap;
+  user-select: none;
 }
 .rail .rail-brand-text,
 .rail .nav button span,
@@ -2297,12 +2313,38 @@ body,
 .conn-server-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px;
+  gap: 8px;
+  padding: 4px 8px 4px 4px;
   border-radius: var(--r-md);
+  transition: background 0.14s;
 }
 .conn-server-row:hover {
   background: var(--hover);
+}
+.conn-server-row.sel {
+  background: rgba(255, 255, 255, 0.08);
+}
+.conn-server-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.source-autorefresh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.66);
 }
 .manual-pill {
   display: inline-flex;

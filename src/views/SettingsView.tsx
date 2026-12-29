@@ -5,7 +5,7 @@ import { Dialog, Segmented, Toggle } from "../components/ui";
 import { checkUpdate, openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
 import { formatClock, type LogLevel } from "../lib/format";
 
-export const APP_VERSION = "0.4.1";
+export const APP_VERSION = "0.4.2";
 
 type Level = "all" | "warn" | "error";
 
@@ -188,7 +188,7 @@ export function SettingsView({ c }: { c: Clonet }) {
         </div>
       </section>
 
-      <footer className="oled-powered">powered by clonet.vpn</footer>
+      <footer className="oled-powered">powered by Veynero</footer>
 
       {journalOpen && <Journal c={c} onClose={() => setJournalOpen(false)} />}
     </div>

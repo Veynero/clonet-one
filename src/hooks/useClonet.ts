@@ -50,7 +50,20 @@ interface RulesState {
 
 const RULES_KEY = "clonet_rules_v2";
 const SELECTED_KEY = "clonet_selected";
+const REFRESH_HOURS_KEY = "clonet_sub_refresh_h";
 const SPEED_HISTORY = 48;
+
+export type SubRefreshHours = "0" | "1" | "6" | "12";
+
+function loadSubRefreshHours(): SubRefreshHours {
+  try {
+    const v = localStorage.getItem(REFRESH_HOURS_KEY);
+    if (v === "0" || v === "1" || v === "6" || v === "12") return v;
+  } catch {
+    // ignore
+  }
+  return "1";
+}
 
 function loadSelected(): string | null {
   try {
@@ -122,6 +135,7 @@ export function useClonet() {
   const [pingLoading, setPingLoading] = useState(false);
   const [theme, setThemeState] = useState<ThemeMode>(loadTheme);
   const [snow, setSnowState] = useState<boolean>(loadSnow);
+  const [subRefreshHours, setSubRefreshHoursState] = useState<SubRefreshHours>(loadSubRefreshHours);
   const [rules, setRules] = useState<RulesState>(loadRules);
   const [visible, setVisible] = useState(true);
   const visibleRef = useRef(true);
@@ -220,6 +234,15 @@ export function useClonet() {
     setSnowState(next);
     try {
       localStorage.setItem("clonet_snow", next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setSubRefreshHours = useCallback((hours: SubRefreshHours) => {
+    setSubRefreshHoursState(hours);
+    try {
+      localStorage.setItem(REFRESH_HOURS_KEY, hours);
     } catch {
       // ignore
     }
@@ -484,14 +507,16 @@ export function useClonet() {
     }
   }, [sub, busyImport, pushToast, logEvent]);
 
-  // Подписка обновляется сама, когда сервер просил (по умолчанию раз в 12 часов).
+  // Автообновление подписки (по умолчанию раз в 1 час, можно выбрать в карточке подписки).
   const autoTried = useRef(0);
   useEffect(() => {
     if (!sub?.url) return;
-    const every = Math.max(1, sub.update_interval_hours ?? 12) * 3_600_000;
+    const hours = Number(subRefreshHours);
+    if (!hours || hours <= 0) return;
+    const every = hours * 3_600_000;
     const check = async () => {
       const t = Date.now();
-      if (t - sub.fetched_at < every || t - autoTried.current < 1_800_000) return;
+      if (t - sub.fetched_at < every || t - autoTried.current < Math.min(every, 1_800_000)) return;
       autoTried.current = t;
       try {
         const info = await fetchSubscription(sub.url);
@@ -504,7 +529,7 @@ export function useClonet() {
     void check();
     const id = window.setInterval(() => void check(), 600_000);
     return () => window.clearInterval(id);
-  }, [sub, logEvent]);
+  }, [sub, subRefreshHours, logEvent]);
 
   const removeConnections = useCallback(async () => {
     // Пока туннель жив или файл не удалён, список не очищаем: он вернулся бы сам.
@@ -695,6 +720,8 @@ export function useClonet() {
     setTheme,
     snow,
     setSnow,
+    subRefreshHours,
+    setSubRefreshHours,
     rules,
     rulesActive,
     setRulesEnabled,

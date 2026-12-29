@@ -102,15 +102,10 @@ export default function App() {
             ))}
           </nav>
           <div className="rail-foot">
-            <button
-              type="button"
-              className={`rail-status ${c.vpn.state}`}
-              onClick={() => c.setTab("home")}
-              title={stateLabel}
-            >
+            <div className={`rail-status ${c.vpn.state}`} aria-live="polite" title={stateLabel}>
               <span className="status-dot" />
               <span className="rail-status-text">{stateLabel}</span>
-            </button>
+            </div>
             <span className="rail-meta">
               <span>v{APP_VERSION}</span>
             </span>

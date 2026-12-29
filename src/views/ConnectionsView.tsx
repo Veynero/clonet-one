@@ -1,27 +1,14 @@
 import { useState } from "react";
-import { Check, Copy, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
-import type { Clonet } from "../hooks/useClonet";
+import { Loader2, RefreshCw, Trash2 } from "lucide-react";
+import type { Clonet, SubRefreshHours } from "../hooks/useClonet";
 import { Flag } from "../components/Flag";
-import { Dialog, ProtocolBadge } from "../components/ui";
+import { Dialog, ProtocolBadge, Segmented } from "../components/ui";
 import { formatBytes, splitServerName } from "../lib/format";
 import { AddConnection } from "./AddConnection";
 
 export function ConnectionsView({ c }: { c: Clonet }) {
-  const [keysOpen, setKeysOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [copied, setCopied] = useState<number | null>(null);
   const sub = c.sub;
-
-  async function copy(idx: number, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      c.pushToast("error", "Не удалось скопировать");
-      return;
-    }
-    setCopied(idx);
-    window.setTimeout(() => setCopied(null), 1500);
-  }
 
   const used = sub ? sub.upload_bytes + sub.download_bytes : 0;
   // Лимит трафика бывает и у бессрочной подписки.
@@ -49,7 +36,6 @@ export function ConnectionsView({ c }: { c: Clonet }) {
       {sub && (
         <section className="card source">
           <div className="source-head">
-            <span className="source-icon">{(sub.title || "C")[0].toUpperCase()}</span>
             <div className="source-title">
               <h2>{sub.title || "Clonet One"}</h2>
               <p className="muted">
@@ -67,11 +53,6 @@ export function ConnectionsView({ c }: { c: Clonet }) {
                 {c.busyImport ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
                 Обновить
               </button>
-              {sub.raw_amnezia_configs.length > 0 && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setKeysOpen(true)}>
-                  <KeyRound size={14} /> Ключи Amnezia
-                </button>
-              )}
               <button
                 type="button"
                 className="btn btn-ghost btn-sm danger"
@@ -113,6 +94,23 @@ export function ConnectionsView({ c }: { c: Clonet }) {
               <span style={{ width: `${pct}%` }} />
             </div>
           )}
+
+          {hasSubUrl && (
+            <div className="source-autorefresh">
+              <span>Автообновление</span>
+              <Segmented<SubRefreshHours>
+                label="Интервал автообновления подписки"
+                value={c.subRefreshHours}
+                onChange={c.setSubRefreshHours}
+                options={[
+                  { value: "0", label: "Выкл" },
+                  { value: "1", label: "1 ч" },
+                  { value: "6", label: "6 ч" },
+                  { value: "12", label: "12 ч" },
+                ]}
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -130,73 +128,47 @@ export function ConnectionsView({ c }: { c: Clonet }) {
           <ul className="conn-server-list">
             {orderedServers.map((srv) => {
               const parts = splitServerName(srv.name);
+              const selected = c.selectedServer?.id === srv.id;
               return (
-                <li key={srv.id} className="conn-server-row">
-                  <Flag name={srv.name} size={24} />
-                  <span className="pick-text">
-                    <span className="pick-name">{parts.title}</span>
-                    <span className="oled-loc-sub">
-                      <ProtocolBadge protocol={srv.protocol} />
-                      {srv.manual && <span className="manual-pill">Вручную</span>}
-                      {parts.note && <span>{parts.note}</span>}
-                    </span>
-                  </span>
+                <li
+                  key={srv.id}
+                  className={`conn-server-row${selected ? " sel" : ""}`}
+                >
                   <button
                     type="button"
-                    className="icon-btn danger"
-                    aria-label={`Удалить ${srv.name}`}
-                    title="Удалить"
-                    disabled={c.isBusy}
-                    onClick={() => void c.removeServer(srv)}
+                    className="conn-server-main"
+                    onClick={() => {
+                      c.setSelectedId(srv.id);
+                      c.setTab("home");
+                    }}
                   >
-                    <Trash2 size={15} />
+                    <Flag name={srv.name} size={24} />
+                    <span className="pick-text">
+                      <span className="pick-name">{parts.title}</span>
+                      <span className="oled-loc-sub">
+                        <ProtocolBadge protocol={srv.protocol} />
+                        {srv.manual && <span className="manual-pill">Вручную</span>}
+                        {parts.note && <span>{parts.note}</span>}
+                      </span>
+                    </span>
                   </button>
+                  {srv.manual && (
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      aria-label={`Удалить ${srv.name}`}
+                      title="Удалить"
+                      disabled={c.isBusy}
+                      onClick={() => void c.removeServer(srv)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
                 </li>
               );
             })}
           </ul>
         </section>
-      )}
-
-      {keysOpen && sub && (
-        <Dialog
-          title="Ключи Amnezia"
-          subtitle={`Найдено: ${sub.raw_amnezia_configs.length}`}
-          onClose={() => setKeysOpen(false)}
-        >
-          <ul className="key-list">
-            {sub.raw_amnezia_configs.map((cfg, idx) => {
-              const srv = sub.servers.find((s) => s.raw === cfg.content);
-              return (
-                <li key={idx}>
-                  <span>{cfg.name}</span>
-                  <div className="key-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void copy(idx, cfg.content)}
-                    >
-                      {copied === idx ? <Check size={14} /> : <Copy size={14} />}
-                      {copied === idx ? "Скопировано" : "Копировать"}
-                    </button>
-                    {srv && (
-                      <button
-                        type="button"
-                        className="icon-btn danger"
-                        aria-label={`Удалить ${cfg.name}`}
-                        title="Удалить"
-                        disabled={c.isBusy}
-                        onClick={() => void c.removeServer(srv)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </Dialog>
       )}
 
       {confirmOpen && (

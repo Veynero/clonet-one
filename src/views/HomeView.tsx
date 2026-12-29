@@ -446,19 +446,23 @@ export function HomeView({ c }: { c: Clonet }) {
           >
             Управление подпиской
           </button>
-          <div className="srv-ctx-sep" />
-          <button
-            type="button"
-            className="danger"
-            disabled={c.isBusy}
-            onClick={() => {
-              const target = ctx.server;
-              setCtx(null);
-              void c.removeServer(target);
-            }}
-          >
-            Удалить
-          </button>
+          {ctx.server.manual && (
+            <>
+              <div className="srv-ctx-sep" />
+              <button
+                type="button"
+                className="danger"
+                disabled={c.isBusy}
+                onClick={() => {
+                  const target = ctx.server;
+                  setCtx(null);
+                  void c.removeServer(target);
+                }}
+              >
+                Удалить
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

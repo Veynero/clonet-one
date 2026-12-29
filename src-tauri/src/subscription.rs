@@ -266,6 +266,9 @@ pub fn delete_server(app_data_dir: &Path, server_id: &str) -> Result<Option<Subs
     let Some(pos) = info.servers.iter().position(|s| s.id == server_id) else {
         return Ok(Some(info));
     };
+    if !info.servers[pos].manual && !info.url.is_empty() {
+        return Err("Серверы из подписки нельзя удалять по отдельности — удалите саму подписку".to_string());
+    }
     let removed_raw = info.servers.remove(pos).raw;
     if !info.servers.iter().any(|s| s.raw == removed_raw) {
         info.raw_amnezia_configs.retain(|c| c.content != removed_raw);
@@ -878,6 +881,10 @@ mod tests {
         save(&dir, &sub).unwrap();
         assert_eq!(sub.servers.len(), 2);
         assert_eq!(sub.raw_amnezia_configs.len(), 1);
+
+        // Subscription server cannot be deleted individually
+        let sub_id = sub.servers.iter().find(|s| !s.manual).unwrap().id.clone();
+        assert!(delete_server(&dir, &sub_id).is_err());
 
         // Delete the manual AWG key and verify both lists shrink
         let awg_id = sub.servers.iter().find(|s| s.manual).unwrap().id.clone();
