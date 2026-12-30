@@ -156,8 +156,7 @@ impl DaemonState {
                 return Ok(());
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        proc::stop_child_gracefully(child, Duration::from_secs(3));
         Err(read_tail_error(
             "sing-box",
             err_log,
@@ -213,13 +212,15 @@ impl DaemonState {
     }
 
     fn disconnect(&mut self) {
+        let had_session = self.active_protocol.is_some()
+            || self.singbox_child.is_some()
+            || self.awg_proxy_child.is_some()
+            || netstats::read_vpn_traffic().adapter_found;
         if let Some(mut child) = self.singbox_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            proc::stop_child_gracefully(&mut child, Duration::from_secs(3));
         }
         if let Some(mut child) = self.awg_proxy_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            proc::stop_child_gracefully(&mut child, Duration::from_millis(1500));
         }
         // Только ядра из нашей папки: sing-box других VPN-клиентов не трогаем.
         proc::kill_all(&self.cores_dir.join("sing-box.exe"));
@@ -235,15 +236,24 @@ impl DaemonState {
                         .creation_flags(CREATE_NO_WINDOW);
                     let _ = cmd.status();
                 }
-                if !wait_service_gone(&svc_name, 20) {
+                if !wait_service_gone(&svc_name, 30) {
                     for action in ["stop", "delete"] {
                         let mut cmd = Command::new("sc");
                         cmd.args([action, &svc_name]).creation_flags(CREATE_NO_WINDOW);
                         let _ = cmd.status();
                     }
-                    wait_service_gone(&svc_name, 20);
+                    wait_service_gone(&svc_name, 30);
                 }
             }
+        }
+        if had_session {
+            for _ in 0..15 {
+                if !netstats::read_vpn_traffic().adapter_found {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            flush_dns_cache();
         }
         for name in ["singbox-config.json", "singbox-awg-config.json", "awg-wireproxy.conf"] {
             let _ = fs::remove_file(self.config_dir.join(name));
@@ -285,7 +295,7 @@ impl DaemonState {
             .arg(&cfg_path)
             .current_dir(&self.cores_dir);
         #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
         if let Some(f) = out_file {
             cmd.stdout(Stdio::from(f));
@@ -436,7 +446,7 @@ impl DaemonState {
             .arg(&wp_cfg_path)
             .current_dir(&self.cores_dir);
         #[cfg(target_os = "windows")]
-        wp_cmd.creation_flags(CREATE_NO_WINDOW);
+        wp_cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
         if let Some(f) = wp_out {
             wp_cmd.stdout(Stdio::from(f));
@@ -479,8 +489,7 @@ impl DaemonState {
         }
 
         if !socks_ready {
-            let _ = wp_child.kill();
-            let _ = wp_child.wait();
+            proc::stop_child_gracefully(&mut wp_child, Duration::from_millis(1500));
             let msg = read_tail_error(
                 "awg-wireproxy",
                 &wp_log_path,
@@ -499,7 +508,7 @@ impl DaemonState {
             .arg(&sb_cfg_path)
             .current_dir(&self.cores_dir);
         #[cfg(target_os = "windows")]
-        sb_cmd.creation_flags(CREATE_NO_WINDOW);
+        sb_cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
         if let Some(f) = sb_out_file {
             sb_cmd.stdout(Stdio::from(f));
@@ -515,15 +524,13 @@ impl DaemonState {
         let mut sb_child = match sb_cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = wp_child.kill();
-                let _ = wp_child.wait();
+                proc::stop_child_gracefully(&mut wp_child, Duration::from_millis(1500));
                 return ServiceResponse::err(format!("Не удалось запустить sing-box.exe: {e}"));
             }
         };
 
         if let Err(msg) = Self::wait_singbox(&mut sb_child, &sb_err_log, &sb_out_log) {
-            let _ = wp_child.kill();
-            let _ = wp_child.wait();
+            proc::stop_child_gracefully(&mut wp_child, Duration::from_millis(1500));
             self.disconnect();
             return ServiceResponse::err(msg);
         }
@@ -639,6 +646,19 @@ fn read_tail_error(core: &str, err_log: &Path, out_log: &Path, fallback: &str) -
         format!("{core}: {tail}")
     }
 }
+
+#[cfg(target_os = "windows")]
+fn flush_dns_cache() {
+    let mut cmd = Command::new("ipconfig");
+    cmd.arg("/flushdns")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.status();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn flush_dns_cache() {}
 
 #[cfg(target_os = "windows")]
 fn is_windows_service_running(service_name: &str) -> bool {

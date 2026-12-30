@@ -18,6 +18,7 @@ function isTauri(): boolean {
 }
 
 const DEMO_SUBSCRIPTION: SubscriptionInfo = {
+  id: "sub-demo-1",
   url: "https://example.invalid/incy/s/demo",
   title: "Clonet.vpn",
   is_active: true,
@@ -34,12 +35,14 @@ const DEMO_SUBSCRIPTION: SubscriptionInfo = {
   servers: [
     {
       id: "demo-awg-1",
-      name: "AmneziaWG · Основной",
-      country: "Основной",
+      name: "Эстония · AmneziaWG",
+      country: "Эстония",
       protocol: "amneziawg",
       address: "0.0.0.0",
       port: 51820,
       raw: "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nJc = 4\nJmin = 40\nJmax = 70\n",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet.vpn",
     },
     {
       id: "demo-vless-1",
@@ -49,11 +52,13 @@ const DEMO_SUBSCRIPTION: SubscriptionInfo = {
       address: "nl.example.invalid",
       port: 443,
       raw: "vless://00000000-0000-0000-0000-000000000000@nl.example.invalid:443?security=reality#NL",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet.vpn",
     },
   ],
   raw_amnezia_configs: [
     {
-      name: "AmneziaWG · Основной",
+      name: "Эстония · AmneziaWG",
       content:
         "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nDNS = 1.1.1.1\nJc = 4\nJmin = 40\nJmax = 70\n",
     },
@@ -66,28 +71,36 @@ export async function getHwid(): Promise<string> {
   return invoke<string>("get_hwid");
 }
 
-export async function loadSavedSubscription(): Promise<SubscriptionInfo | null> {
-  if (!isTauri()) return DEMO_SUBSCRIPTION;
-  return invoke<SubscriptionInfo | null>("load_saved_subscription");
+export async function loadSubscriptions(): Promise<SubscriptionInfo[]> {
+  if (!isTauri()) return [DEMO_SUBSCRIPTION];
+  return invoke<SubscriptionInfo[]>("load_subscriptions");
 }
 
-export async function fetchSubscription(url: string): Promise<SubscriptionInfo> {
+export async function fetchSubscription(url: string): Promise<SubscriptionInfo[]> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 500));
-    return { ...DEMO_SUBSCRIPTION, url };
+    return [{ ...DEMO_SUBSCRIPTION, url }];
   }
-  return invoke<SubscriptionInfo>("fetch_subscription", { url });
+  return invoke<SubscriptionInfo[]>("fetch_subscription", { url });
+}
+
+export async function refreshSubscription(subId: string): Promise<SubscriptionInfo[]> {
+  if (!isTauri()) {
+    await new Promise((r) => setTimeout(r, 400));
+    return [DEMO_SUBSCRIPTION];
+  }
+  return invoke<SubscriptionInfo[]>("refresh_subscription", { subId });
 }
 
 export async function importManualConfig(
   content: string,
   title?: string
-): Promise<SubscriptionInfo> {
+): Promise<SubscriptionInfo[]> {
   if (!isTauri()) {
     await new Promise((r) => setTimeout(r, 300));
-    return { ...DEMO_SUBSCRIPTION };
+    return [DEMO_SUBSCRIPTION];
   }
-  return invoke<SubscriptionInfo>("import_manual_config", {
+  return invoke<SubscriptionInfo[]>("import_manual_config", {
     content,
     title: title ?? null,
   });
@@ -98,14 +111,14 @@ export async function clearSubscription(): Promise<void> {
   return invoke<void>("clear_subscription");
 }
 
-export async function deleteServer(serverId: string): Promise<SubscriptionInfo | null> {
-  if (!isTauri()) return null;
-  return invoke<SubscriptionInfo | null>("delete_server", { serverId });
+export async function removeSubscription(subId: string): Promise<SubscriptionInfo[]> {
+  if (!isTauri()) return [];
+  return invoke<SubscriptionInfo[]>("remove_subscription", { subId });
 }
 
-export async function removeSubscriptionOnly(): Promise<SubscriptionInfo | null> {
-  if (!isTauri()) return null;
-  return invoke<SubscriptionInfo | null>("remove_subscription_only");
+export async function deleteServer(serverId: string): Promise<SubscriptionInfo[]> {
+  if (!isTauri()) return [];
+  return invoke<SubscriptionInfo[]>("delete_server", { serverId });
 }
 
 export async function getVpnStatus(): Promise<VpnStatus> {

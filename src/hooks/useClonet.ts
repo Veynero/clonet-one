@@ -9,12 +9,13 @@ import {
   getTraffic,
   getVpnStatus,
   importManualConfig,
-  loadSavedSubscription,
+  loadSubscriptions,
   onVpnStatusChanged,
   onWindowVisible,
   pingActiveTunnel,
   readLogs,
-  removeSubscriptionOnly as removeSubscriptionOnlyApi,
+  refreshSubscription,
+  removeSubscription,
 } from "../api";
 import { detectLogLevel, isWebLink, maskSensitive, type LogLevel } from "../lib/format";
 import type {
@@ -132,11 +133,12 @@ const IDLE: VpnStatus = {
 
 export function useClonet() {
   const [booting, setBooting] = useState(true);
-  const [sub, setSub] = useState<SubscriptionInfo | null>(null);
+  const [subs, setSubs] = useState<SubscriptionInfo[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [vpn, setVpn] = useState<VpnStatus>(IDLE);
   const [tab, setTab] = useState<Tab>("home");
   const [busyImport, setBusyImport] = useState(false);
+  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [pingMap, setPingMap] = useState<Record<string, number | null>>({});
   const [pingLoading, setPingLoading] = useState(false);
@@ -196,14 +198,15 @@ export function useClonet() {
         const off = await onVpnStatusChanged((next) => setVpn(next));
         if (gone) off();
         else unlisten = off;
-        const [saved, status] = await Promise.all([loadSavedSubscription(), getVpnStatus()]);
+        const [savedList, status] = await Promise.all([loadSubscriptions(), getVpnStatus()]);
         setVpn(status);
-        if (saved) {
-          setSub(saved);
+        setSubs(savedList);
+        const flat = savedList.flatMap((s) => s.servers);
+        if (flat.length > 0) {
           const last = loadSelected();
           setSelectedId(
             status.active_server_id ??
-              (saved.servers.some((s) => s.id === last) ? last : pickDefaultServerId(saved.servers))
+              (flat.some((s) => s.id === last) ? last : pickDefaultServerId(flat))
           );
         }
       } catch (err) {
@@ -356,10 +359,15 @@ export function useClonet() {
   const sessionSec = isConnected && connectedAt ? Math.max(0, (now - connectedAt) / 1000) : 0;
 
   // ───────── derived ─────────
+  const allServers: ServerProfile[] = useMemo(
+    () => subs.flatMap((s) => s.servers),
+    [subs]
+  );
+
   const selectedServer: ServerProfile | null = useMemo(() => {
-    if (!sub || sub.servers.length === 0) return null;
-    return sub.servers.find((s) => s.id === selectedId) ?? sub.servers[0];
-  }, [sub, selectedId]);
+    if (allServers.length === 0) return null;
+    return allServers.find((s) => s.id === selectedId) ?? allServers[0];
+  }, [allServers, selectedId]);
 
   const activeServerId = vpn.active_server_id;
   const needsSwitch = isConnected && selectedServer !== null && selectedServer.id !== activeServerId;
@@ -465,24 +473,24 @@ export function useClonet() {
       }
       setBusyImport(true);
       try {
-        const info =
-          isWebLink(text)
-            ? await fetchSubscription(text)
-            : await importManualConfig(text, title);
-        const had = new Set(sub?.servers.map((s) => s.id));
-        const fresh = info.servers.filter((s) => !had.has(s.id));
-        setSub(info);
+        const nextList = isWebLink(text)
+          ? await fetchSubscription(text)
+          : await importManualConfig(text, title);
+        const had = new Set(allServers.map((s) => s.id));
+        const nextFlat = nextList.flatMap((s) => s.servers);
+        const fresh = nextFlat.filter((s) => !had.has(s.id));
+        setSubs(nextList);
         // Сразу выбираем то, что человек только что добавил (предпочитая поддерживаемые узлы).
         setSelectedId((cur) => {
           const preferredFresh = pickDefaultServerId(fresh);
           if (preferredFresh) return preferredFresh;
-          if (cur && info.servers.some((s) => s.id === cur)) return cur;
-          return pickDefaultServerId(info.servers);
+          if (cur && nextFlat.some((s) => s.id === cur)) return cur;
+          return pickDefaultServerId(nextFlat);
         });
         const done =
-          fresh.length > 0 ? `Добавлено локаций: ${fresh.length}` : "Эти подключения уже есть";
+          fresh.length > 0 ? `Добавлено локаций: ${fresh.length}` : "Подписка обновлена";
         logEvent("info", done);
-        pushToast(fresh.length > 0 ? "success" : "info", done);
+        pushToast("success", done);
         return true;
       } catch (err) {
         pushToast("error", String(err));
@@ -492,53 +500,60 @@ export function useClonet() {
         setBusyImport(false);
       }
     },
-    [pushToast, logEvent, sub]
+    [pushToast, logEvent, allServers]
   );
 
-  const refreshSub = useCallback(async () => {
-    if (!sub?.url || busyImport) return;
-    setBusyImport(true);
-    try {
-      const info = await fetchSubscription(sub.url);
-      setSub(info);
-      setSelectedId((cur) =>
-        cur && info.servers.some((s) => s.id === cur) ? cur : pickDefaultServerId(info.servers)
-      );
-      pushToast("success", "Подписка обновлена");
-      logEvent("info", "Подписка обновлена");
-    } catch (err) {
-      pushToast("error", String(err));
-    } finally {
-      setBusyImport(false);
-    }
-  }, [sub, busyImport, pushToast, logEvent]);
+  const refreshSub = useCallback(
+    async (subId: string) => {
+      if (refreshingSubId) return;
+      setRefreshingSubId(subId);
+      try {
+        const nextList = await refreshSubscription(subId);
+        const nextFlat = nextList.flatMap((s) => s.servers);
+        setSubs(nextList);
+        setSelectedId((cur) =>
+          cur && nextFlat.some((s) => s.id === cur) ? cur : pickDefaultServerId(nextFlat)
+        );
+        pushToast("success", "Подписка обновлена");
+        logEvent("info", "Подписка обновлена");
+      } catch (err) {
+        pushToast("error", String(err));
+      } finally {
+        setRefreshingSubId(null);
+      }
+    },
+    [refreshingSubId, pushToast, logEvent]
+  );
 
-  // Автообновление подписки (по умолчанию раз в 1 час, можно выбрать в карточке подписки).
-  const autoTried = useRef(0);
+  // Автообновление всех URL-подписок (по умолчанию раз в 1 час, настраивается в Подключениях).
+  const autoTried = useRef<Record<string, number>>({});
   useEffect(() => {
-    if (!sub?.url) return;
+    const urlSubs = subs.filter((s) => Boolean(s.url));
+    if (urlSubs.length === 0) return;
     const hours = Number(subRefreshHours);
     if (!hours || hours <= 0) return;
     const every = hours * 3_600_000;
     const check = async () => {
       const t = Date.now();
-      if (t - sub.fetched_at < every || t - autoTried.current < Math.min(every, 1_800_000)) return;
-      autoTried.current = t;
-      try {
-        const info = await fetchSubscription(sub.url);
-        setSub(info);
-        logEvent("info", "Подписка обновлена автоматически");
-      } catch {
-        // Нет сети — попробуем позже, старый список остаётся.
+      for (const s of urlSubs) {
+        const lastAttempt = autoTried.current[s.id] ?? 0;
+        if (t - s.fetched_at < every || t - lastAttempt < Math.min(every, 1_800_000)) continue;
+        autoTried.current[s.id] = t;
+        try {
+          const nextList = await refreshSubscription(s.id);
+          setSubs(nextList);
+          logEvent("info", `Подписка «${s.title}» обновлена автоматически`);
+        } catch {
+          // Нет сети — попробуем позже, старый список остаётся.
+        }
       }
     };
     void check();
     const id = window.setInterval(() => void check(), 600_000);
     return () => window.clearInterval(id);
-  }, [sub, subRefreshHours, logEvent]);
+  }, [subs, subRefreshHours, logEvent]);
 
   const removeConnections = useCallback(async () => {
-    // Пока туннель жив или файл не удалён, список не очищаем: он вернулся бы сам.
     if (isConnected && !(await disconnect())) return;
     try {
       await clearSubscription();
@@ -547,11 +562,41 @@ export function useClonet() {
       return;
     }
     setVpn(IDLE);
-    setSub(null);
+    setSubs([]);
     setSelectedId(null);
     setPingMap({});
     logEvent("info", "Подключения удалены");
   }, [isConnected, disconnect, pushToast, logEvent]);
+
+  const removeProvider = useCallback(
+    async (provider: SubscriptionInfo) => {
+      if (isBusy) return;
+      const holdsActive =
+        isConnected && provider.servers.some((s) => s.id === vpn.active_server_id);
+      if (holdsActive && !(await disconnect())) return;
+      let nextList: SubscriptionInfo[];
+      try {
+        nextList = await removeSubscription(provider.id);
+      } catch (err) {
+        pushToast("error", String(err));
+        return;
+      }
+      const nextFlat = nextList.flatMap((s) => s.servers);
+      setSubs(nextList);
+      setSelectedId((cur) => {
+        if (nextFlat.length === 0) return null;
+        return cur && nextFlat.some((s) => s.id === cur) ? cur : pickDefaultServerId(nextFlat);
+      });
+      setPingMap((prev) => {
+        const copy = { ...prev };
+        for (const s of provider.servers) delete copy[s.id];
+        return copy;
+      });
+      logEvent("info", `Удалена подписка: ${provider.title}`);
+      pushToast("info", `Удалено: ${provider.title}`);
+    },
+    [isBusy, isConnected, vpn.active_server_id, disconnect, pushToast, logEvent]
+  );
 
   const removeServer = useCallback(
     async (server: ServerProfile) => {
@@ -559,19 +604,18 @@ export function useClonet() {
       if (isConnected && vpn.active_server_id === server.id) {
         if (!(await disconnect())) return;
       }
-      let next: SubscriptionInfo | null;
+      let nextList: SubscriptionInfo[];
       try {
-        next = await deleteServer(server.id);
+        nextList = await deleteServer(server.id);
       } catch (err) {
         pushToast("error", String(err));
         return;
       }
-      setSub(next);
+      const nextFlat = nextList.flatMap((s) => s.servers);
+      setSubs(nextList);
       setSelectedId((cur) => {
-        if (!next) return null;
-        return cur && next.servers.some((s) => s.id === cur)
-          ? cur
-          : pickDefaultServerId(next.servers);
+        if (nextFlat.length === 0) return null;
+        return cur && nextFlat.some((s) => s.id === cur) ? cur : pickDefaultServerId(nextFlat);
       });
       setPingMap((prev) => {
         const copy = { ...prev };
@@ -583,29 +627,6 @@ export function useClonet() {
     },
     [isBusy, isConnected, vpn.active_server_id, disconnect, pushToast, logEvent]
   );
-
-  const removeSubscriptionOnly = useCallback(async () => {
-    if (isBusy) return;
-    const activeSrv = sub?.servers.find((s) => s.id === vpn.active_server_id);
-    const activeWillBeRemoved = Boolean(isConnected && activeSrv && !activeSrv.manual);
-    if (activeWillBeRemoved && !(await disconnect())) return;
-    let next: SubscriptionInfo | null;
-    try {
-      next = await removeSubscriptionOnlyApi();
-    } catch (err) {
-      pushToast("error", String(err));
-      return;
-    }
-    setSub(next);
-    setSelectedId((cur) => {
-      if (!next) return null;
-      return cur && next.servers.some((s) => s.id === cur)
-        ? cur
-        : pickDefaultServerId(next.servers);
-    });
-    logEvent("info", "Подписка удалена");
-    pushToast("info", "Подписка удалена");
-  }, [isBusy, sub, vpn.active_server_id, isConnected, disconnect, pushToast, logEvent]);
 
   // ───────── rules ─────────
   const saveRules = useCallback((next: RulesState) => {
@@ -711,7 +732,8 @@ export function useClonet() {
 
   return {
     booting,
-    sub,
+    subs,
+    allServers,
     selectedServer,
     selectedId,
     setSelectedId,
@@ -741,11 +763,12 @@ export function useClonet() {
     removeRule,
     toggleRuleMatch,
     busyImport,
+    refreshingSubId,
     importConfig,
     refreshSub,
     removeConnections,
+    removeProvider,
     removeServer,
-    removeSubscriptionOnly,
     toggleConnect,
     disconnect,
     visible,

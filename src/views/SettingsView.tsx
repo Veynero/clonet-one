@@ -5,7 +5,7 @@ import { Dialog, Segmented, Toggle } from "../components/ui";
 import { checkUpdate, openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
 import { formatClock, type LogLevel } from "../lib/format";
 
-export const APP_VERSION = "0.4.3";
+export const APP_VERSION = "0.4.4";
 
 type Level = "all" | "warn" | "error";
 

@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clipboard, FileUp, Loader2, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import {
+  ChevronDown,
+  Clipboard,
+  FileUp,
+  Loader2,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
-import type { ProtocolType, ServerProfile } from "../types";
+import type { ProtocolType, ServerProfile, SubscriptionInfo } from "../types";
 import { Flag } from "../components/Flag";
 import { ClonetMark, ProtocolBadge } from "../components/ui";
 import { formatSpeed, formatTimer, plural, splitServerName } from "../lib/format";
@@ -159,6 +167,8 @@ function EmptyStart({ c }: { c: Clonet }) {
 export function HomeView({ c }: { c: Clonet }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [provFilter, setProvFilter] = useState<string>("all");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [ipShown, setIpShown] = useState(false);
   const [ipText, setIpText] = useState<string | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; server: ServerProfile } | null>(null);
@@ -181,7 +191,15 @@ export function HomeView({ c }: { c: Clonet }) {
     }
   }, [c.isConnected]);
 
-  const servers = c.sub?.servers ?? [];
+  // Reset provider filter if the selected provider was deleted.
+  useEffect(() => {
+    if (provFilter !== "all" && !c.subs.some((s) => s.id === provFilter)) {
+      setProvFilter("all");
+    }
+  }, [c.subs, provFilter]);
+
+  const servers = c.allServers;
+
   const filterOptions = useMemo(() => {
     const present = new Set(servers.map((s) => s.protocol));
     const opts: [Filter, string][] = [["all", "Все"]];
@@ -200,16 +218,27 @@ export function HomeView({ c }: { c: Clonet }) {
     return opts;
   }, [servers]);
 
-  const filtered = useMemo(() => {
+  const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return servers.filter(
-      (s) =>
-        (filter === "all" || s.protocol === filter) &&
-        (!q || s.name.toLowerCase().includes(q) || s.country.toLowerCase().includes(q))
-    );
-  }, [servers, query, filter]);
+    const matchServer = (s: ServerProfile) =>
+      (filter === "all" || s.protocol === filter) &&
+      (!q ||
+        s.name.toLowerCase().includes(q) ||
+        s.country.toLowerCase().includes(q) ||
+        (s.provider_title ?? "").toLowerCase().includes(q));
 
-  if (!c.sub || servers.length === 0) {
+    const activeSubs: SubscriptionInfo[] =
+      provFilter === "all" ? c.subs : c.subs.filter((p) => p.id === provFilter);
+
+    return activeSubs
+      .map((provider) => ({
+        provider,
+        items: provider.servers.filter(matchServer),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [c.subs, query, filter, provFilter]);
+
+  if (servers.length === 0) {
     return <EmptyStart c={c} />;
   }
 
@@ -253,7 +282,6 @@ export function HomeView({ c }: { c: Clonet }) {
     try {
       setIpText(await getExternalIp());
     } catch {
-      // Не запоминаем неудачу: следующий клик попробует снова.
       setIpText(null);
       setIpShown(false);
       c.pushToast("error", "Не удалось узнать внешний IP");
@@ -281,7 +309,7 @@ export function HomeView({ c }: { c: Clonet }) {
               unsupported={Boolean(unsupportedReason)}
             />
           )}
-          <span>{note || c.sub.title || "Clonet One"}</span>
+          <span>{note || s?.provider_title || "Clonet One"}</span>
         </div>
 
         {unsupportedReason && (
@@ -397,58 +425,105 @@ export function HomeView({ c }: { c: Clonet }) {
           </div>
         </header>
 
+        {c.subs.length > 1 && (
+          <div className="oled-prov-strip" role="tablist" aria-label="Провайдеры">
+            <button
+              type="button"
+              className={`oled-prov-pill${provFilter === "all" ? " on" : ""}`}
+              onClick={() => setProvFilter("all")}
+            >
+              Все <span className="cnt">{servers.length}</span>
+            </button>
+            {c.subs.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`oled-prov-pill${provFilter === p.id ? " on" : ""}`}
+                onClick={() => setProvFilter(p.id)}
+              >
+                <span>{p.title}</span>
+                <span className="cnt">{p.servers.length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <label className="oled-search">
           <Search size={14} />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск локации или протокола"
+            placeholder="Поиск локации, страны или провайдера"
             spellCheck={false}
           />
         </label>
 
         <div className="oled-loc-list">
-          <div className="oled-grp">{c.sub.title || "Clonet One"}</div>
-          {filtered.length === 0 ? (
+          {groups.length === 0 ? (
             <p className="empty">Ничего не найдено</p>
           ) : (
-            filtered.map((server) => {
-              const parts = splitServerName(server.name);
-              const selected = c.selectedServer?.id === server.id;
-              const isUnsupported = Boolean(server.unsupported_reason);
+            groups.map(({ provider, items }) => {
+              const isCollapsed = Boolean(collapsed[provider.id]);
+
               return (
-                <button
-                  key={server.id}
-                  type="button"
-                  className={`oled-loc-row${selected ? " sel" : ""}${isUnsupported ? " is-unsupported" : ""}`}
-                  title={server.unsupported_reason ?? undefined}
-                  onClick={() => c.setSelectedId(server.id)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setCtx({ x: e.clientX, y: e.clientY, server });
-                  }}
-                >
-                  <Flag name={server.name} size={28} />
-                  <span className="oled-loc-text">
-                    <span className="oled-loc-name">{parts.title}</span>
-                    <span className="oled-loc-sub">
-                      <ProtocolBadge
-                        protocol={server.protocol}
-                        transport={server.transport}
-                        unsupported={isUnsupported}
-                      />
-                      {parts.note && <span>{parts.note}</span>}
+                <div key={provider.id} className="oled-grp-block">
+                  <button
+                    type="button"
+                    className={`oled-grp-btn${isCollapsed ? " collapsed" : ""}`}
+                    onClick={() =>
+                      setCollapsed((prev) => ({ ...prev, [provider.id]: !prev[provider.id] }))
+                    }
+                  >
+                    <span className="oled-grp-left">
+                      <ChevronDown size={13} className="oled-grp-chev" />
+                      <span>{provider.title}</span>
                     </span>
-                  </span>
-                  {isUnsupported ? (
-                    <span className="unsupported-tag">Не поддерживается</span>
-                  ) : (
-                    <PingValue
-                      ms={c.pingMap[server.id]}
-                      loading={c.pingLoading && c.vpn.active_server_id === server.id}
-                    />
-                  )}
-                </button>
+                    <span className="oled-grp-stats">
+                      {`${items.length} ${plural(items.length, "узел", "узла", "узлов")}`}
+                    </span>
+                  </button>
+
+                  {!isCollapsed &&
+                    items.map((server) => {
+                      const parts = splitServerName(server.name);
+                      const selected = c.selectedServer?.id === server.id;
+                      const isActive = c.isConnected && c.vpn.active_server_id === server.id;
+                      const isUnsupported = Boolean(server.unsupported_reason);
+                      return (
+                        <button
+                          key={server.id}
+                          type="button"
+                          className={`oled-loc-row compact${selected ? " sel" : ""}${isUnsupported ? " is-unsupported" : ""}`}
+                          title={server.unsupported_reason ?? server.name}
+                          onClick={() => c.setSelectedId(server.id)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setCtx({ x: e.clientX, y: e.clientY, server });
+                          }}
+                        >
+                          <Flag name={server.name} size={20} />
+                          <span className="oled-loc-inline">
+                            <span className="oled-loc-name">{parts.title}</span>
+                            {isActive && <span className="loc-active-dot" title="Активен" />}
+                            <ProtocolBadge
+                              protocol={server.protocol}
+                              transport={server.transport}
+                              unsupported={isUnsupported}
+                            />
+                            {parts.note && <span className="oled-loc-note">{parts.note}</span>}
+                          </span>
+                          {isUnsupported ? (
+                            <span className="unsupported-tag">Не поддерживается</span>
+                          ) : (
+                            <PingValue
+                              ms={c.pingMap[server.id]}
+                              loading={c.pingLoading && c.vpn.active_server_id === server.id}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
               );
             })
           )}
@@ -490,7 +565,7 @@ export function HomeView({ c }: { c: Clonet }) {
               setCtx(null);
             }}
           >
-            Управление подпиской
+            Управление подписками
           </button>
           {ctx.server.manual && (
             <>

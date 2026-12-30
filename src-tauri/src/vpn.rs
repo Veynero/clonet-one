@@ -248,6 +248,14 @@ impl VpnManager {
         let plan = Plan::new(&server, split_tunnel)?;
         self.disconnect_locked(app_data_dir)?;
 
+        if let Some(foreign) = netstats::active_foreign_vpn_adapter() {
+            let msg = format!(
+                "Активен другой VPN ({foreign}). Сначала отключите его, чтобы не сломать сеть."
+            );
+            self.set_status(VpnStatus::error(msg.clone()));
+            return Err(msg);
+        }
+
         let cores = self.cores(app_data_dir);
         let result = if service_is_running() {
             Self::start_in_service(&plan).map(|_| Runner::Service)
@@ -479,6 +487,7 @@ impl VpnManager {
 $sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c "{cfg}"' -WindowStyle Hidden -RedirectStandardOutput '{out}' -RedirectStandardError '{err}' -PassThru
 while ($sb -and -not $sb.HasExited -and -not (Test-Path -LiteralPath '{stop}')) {{ Start-Sleep -Milliseconds 250 }}
 if ($sb -and -not $sb.HasExited) {{ Stop-Process -Id $sb.Id -Force }}
+ipconfig /flushdns | Out-Null
 Remove-Item -LiteralPath '{stop}','{cfg}' -Force
 "#,
                     cfg = ps_escape(&cfg),
@@ -503,6 +512,7 @@ $sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c 
 while ($sb -and -not $sb.HasExited -and $wp -and -not $wp.HasExited -and -not (Test-Path -LiteralPath '{stop}')) {{ Start-Sleep -Milliseconds 250 }}
 if ($sb -and -not $sb.HasExited) {{ Stop-Process -Id $sb.Id -Force }}
 if ($wp -and -not $wp.HasExited) {{ Stop-Process -Id $wp.Id -Force }}
+ipconfig /flushdns | Out-Null
 Remove-Item -LiteralPath '{stop}','{cfg}','{wp_cfg}' -Force
 "#,
                     wp = ps_escape(&cores.join("awg-wireproxy.exe")),

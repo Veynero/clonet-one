@@ -22,9 +22,14 @@ export interface ServerProfile {
   transport?: string | null;
   /** Причина, почему ядро sing-box не поддерживает этот узел. */
   unsupported_reason?: string | null;
+  /** Идентификатор провайдера (подписки или `manual`). */
+  provider_id?: string;
+  /** Название провайдера. */
+  provider_title?: string;
 }
 
 export interface SubscriptionInfo {
+  id: string;
   url: string;
   title: string;
   is_active: boolean;

@@ -13,18 +13,20 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 ## Возможности (RU)
 
 - **7 протоколов в одном клиенте:** `VLESS`, `Trojan`, `Shadowsocks`, `VMess`, `Hysteria2`, `TUIC` (через `sing-box` TUN) и `AmneziaWG` (`amneziawg://` URI, `vpn://` и `.conf` со всеми параметрами обфускации `Jc`, `S1–S4`, `H1–H4`).
-- **Универсальный импорт подписок:** автоматически распознаёт URI-списки, Base64, `XRAY_JSON` (Remnawave) и `sing-box JSON`, использует цепочку `User-Agent` с детектором заглушек и честно помечает неподдерживаемые транспорты (например, `VLESS · xHTTP`).
+- **Универсальный импорт и мультиподписки:** можно хранить сразу несколько URL-подписок и ручных ключей одновременно (DPAPI v2 хранилище с миграцией со старого формата). Автоматически распознаёт URI-списки, Base64, `XRAY_JSON` (Remnawave) и `sing-box JSON`, использует цепочку `User-Agent` с детектором заглушек и честно помечает неподдерживаемые транспорты (например, `VLESS · xHTTP`).
+- **Компактный список локаций:** однострочные строки стран, фильтр по провайдерам (при 2+ подписках) и сворачиваемые группы на главном экране и в «Подключениях».
 - **Раздельное туннелирование для всех протоколов:** единый роутер (`awg-wireproxy` + `sing-box` TUN) с двумя режимами — **«Только выбранные»** (через VPN) и **«Кроме выбранных»** (напрямую), плюс автоопределение настоящих `.exe` за лаунчерами Squirrel (`Update.exe`, Discord/Slack).
-- **Стабильный DNS по TCP:** удалённый DNS работает по TCP для всех протоколов и не отваливается на узлах, режущих UDP-53.
+- **Стабильный DNS по TCP и мягкая работа с WinTUN:** удалённый DNS работает по TCP для всех протоколов; фоновая служба штатно завершает `sing-box` / `awg-wireproxy` через `CTRL_BREAK_EVENT` (`strict_route: false`), ждёт снятия адаптера, чистит DNS-кэш и предупреждает о запуске поверх другого активного VPN-адаптера.
 - **Editorial OLED Monochrome дизайн:** глубокий чёрный OLED-интерфейс, фоновый градиент флага страны с мягким изумрудным свечением при подключении, чистая векторная иконка без рамки и отдельный живой значок в трее Windows с автоподстройкой под светлую/тёмную панель задач.
 - **Фоновая служба `Clonet One Service`:** запуск туннелей без постоянных запросов UAC, проверка конфигов (`guard.rs`), шифрование хранилища через Windows DPAPI и тихие автообновления с проверкой SHA-256.
 
 ## Features (EN)
 
 - **7 protocols in one client:** `VLESS`, `Trojan`, `Shadowsocks`, `VMess`, `Hysteria2`, `TUIC` (`sing-box` TUN), and `AmneziaWG` (`amneziawg://`, `vpn://`, and `.conf` with obfuscation params).
-- **Universal subscription import:** supports URI lists, Base64, `XRAY_JSON` (Remnawave), and `sing-box JSON` with smart `User-Agent` fallback, stub detection, and honest transport/compatibility badges (e.g. `VLESS · xHTTP`).
+- **Universal import & multi-subscriptions:** store multiple URL subscriptions and manual keys simultaneously (DPAPI v2 storage with legacy migration). Supports URI lists, Base64, `XRAY_JSON` (Remnawave), and `sing-box JSON` with smart `User-Agent` fallback, stub detection, and honest transport/compatibility badges (e.g. `VLESS · xHTTP`).
+- **Compact locations view:** single-line country rows, provider filter strip (with 2+ providers), and collapsible groups on both Home and Connections views.
 - **Per-app split tunneling for all protocols:** unified router (`awg-wireproxy` + `sing-box` TUN) with both **Only selected** and **Bypass selected** modes, plus Squirrel launcher resolution (`Update.exe` → real `app-*\*.exe`).
-- **Reliable TCP DNS:** remote DNS runs over TCP across all protocols to avoid failures on nodes that block UDP-53.
+- **Reliable TCP DNS & clean WinTUN lifecycle:** remote DNS runs over TCP across all protocols; the background service gracefully stops `sing-box` / `awg-wireproxy` via `CTRL_BREAK_EVENT` (`strict_route: false`), waits for adapter removal, flushes DNS cache, and blocks starting on top of another active VPN adapter.
 - **Editorial OLED Monochrome UI:** deep black canvas, ambient country flag gradients with subtle emerald connected glow, crisp borderless app icon, and a live status system tray icon that adapts to dark/light Windows taskbars.
 - **Background Windows service (`Clonet One Service`):** zero UAC prompts on connect, strict config guard (`guard.rs`), DPAPI-encrypted storage, and silent auto-updates verified by SHA-256.
 
@@ -34,7 +36,7 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 
 Скачайте `Clonet-One-setup.exe` со страницы [Releases](https://github.com/Veynero/clonet-one/releases) и запустите установщик. Он автоматически установит приложение и фоновую службу `Clonet One Service`.
 
-- Latest `v0.4.3` SHA-256: `365FFDEC7A252F82C5AD6A6F6D386B10DC5C90FD14B0B0FEE533BCCE4D7DA55B`
+- Latest `v0.4.4` SHA-256: `4858D0A18B8EF603527674642AB04E404706E12C5FAC1F09740B1E83EE416021`
 - Подробный список изменений: [CHANGELOG.md](CHANGELOG.md)
 
 ## Архитектура / Architecture
@@ -63,8 +65,6 @@ npm.cmd run tauri build -- --bundles nsis   # Windows NSIS installer
 
 ## Roadmap (v0.5.0 MVP)
 
-- Мультиподписки (несколько провайдеров одновременно без перезаписи).
-- Компактный список локаций со сворачиваемыми группами провайдеров.
 - Честный авто-пинг до подключения (`Real Delay`) и выбор быстрейшего узла.
 - Переключатель «RU-сайты и банки напрямую» (GeoSite/GeoIP).
 - Автозапуск с Windows в настройках.

@@ -1005,7 +1005,7 @@ fn build_singbox_tun_json(
                 "interface_name": "clonet-tun",
                 "address": ["172.19.0.1/30"],
                 "auto_route": true,
-                "strict_route": true,
+                "strict_route": false,
                 "stack": "mixed"
             }
         ],
@@ -1134,6 +1134,7 @@ mod tests {
         .unwrap();
         verify(&only_json);
         let only_cfg: Value = serde_json::from_str(&only_json).unwrap();
+        assert_eq!(only_cfg["inbounds"][0]["strict_route"], false);
         assert_eq!(only_cfg["dns"]["servers"][0]["type"], "tcp");
         assert_eq!(only_cfg["route"]["final"], "direct");
         assert_eq!(only_cfg["route"]["rules"].as_array().unwrap().last().unwrap()["outbound"], "proxy");

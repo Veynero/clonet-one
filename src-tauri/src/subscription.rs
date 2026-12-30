@@ -38,6 +38,12 @@ pub struct ServerProfile {
     /// Причина, почему ядро sing-box не может запустить этот узел.
     #[serde(default)]
     pub unsupported_reason: Option<String>,
+    /// Идентификатор провайдера (подписки или `manual`).
+    #[serde(default)]
+    pub provider_id: String,
+    /// Название провайдера для отображения в карточках и списке локаций.
+    #[serde(default)]
+    pub provider_title: String,
 }
 
 fn enrich_server_support(servers: &mut [ServerProfile]) {
@@ -56,8 +62,12 @@ pub struct RawAmneziaConfig {
     pub manual: bool,
 }
 
+pub const MANUAL_PROVIDER_ID: &str = "manual";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubscriptionInfo {
+    #[serde(default)]
+    pub id: String,
     pub url: String,
     pub title: String,
     pub is_active: bool,
@@ -193,47 +203,168 @@ fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn load_saved(app_data_dir: &Path) -> Option<SubscriptionInfo> {
+pub fn make_provider_id(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return MANUAL_PROVIDER_ID.to_string();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let short: String = digest.iter().take(6).map(|b| format!("{:02x}", b)).collect();
+    format!("sub-{short}")
+}
+
+fn make_scoped_server_id(provider_id: &str, raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(provider_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(raw.as_bytes());
+    let digest = hasher.finalize();
+    let short: String = digest.iter().take(6).map(|b| format!("{:02x}", b)).collect();
+    format!("srv-{short}")
+}
+
+fn normalize_provider(info: &mut SubscriptionInfo) {
+    let id = if info.url.trim().is_empty() {
+        MANUAL_PROVIDER_ID.to_string()
+    } else {
+        make_provider_id(&info.url)
+    };
+    let is_manual = id == MANUAL_PROVIDER_ID;
+    info.id = id.clone();
+    if info.title.trim().is_empty() {
+        info.title = if is_manual {
+            "Добавленные вручную".to_string()
+        } else {
+            Url::parse(info.url.trim())
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .unwrap_or_else(|| "Подписка".to_string())
+        };
+    }
+    for srv in &mut info.servers {
+        srv.manual = is_manual;
+        srv.provider_id = id.clone();
+        srv.provider_title = info.title.clone();
+        srv.id = make_scoped_server_id(&id, &srv.raw);
+    }
+    for cfg in &mut info.raw_amnezia_configs {
+        cfg.manual = is_manual;
+    }
+    refresh_expiry(info);
+    enrich_server_support(&mut info.servers);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionsStore {
+    version: u32,
+    subscriptions: Vec<SubscriptionInfo>,
+}
+
+fn read_store_raw(app_data_dir: &Path) -> Option<(String, bool)> {
     let path = app_data_dir.join("subscription.json");
     let raw = fs::read_to_string(path).ok()?;
-    let (data, was_plaintext) = if let Some(rest) = raw.strip_prefix(DPAPI_PREFIX) {
+    if let Some(rest) = raw.strip_prefix(DPAPI_PREFIX) {
         #[cfg(target_os = "windows")]
         {
             use base64::{engine::general_purpose::STANDARD, Engine as _};
             let cipher = STANDARD.decode(rest.trim()).ok()?;
             let plain = dpapi_unprotect(&cipher).ok()?;
-            (String::from_utf8(plain).ok()?, false)
+            Some((String::from_utf8(plain).ok()?, false))
         }
         #[cfg(not(target_os = "windows"))]
         {
             let _ = rest;
-            return None;
+            None
         }
     } else {
-        (raw, true)
-    };
-
-    let mut info: SubscriptionInfo = serde_json::from_str(&data).ok()?;
-    // Профиль без ссылки целиком состоит из ручных ключей (в том числе у старых версий).
-    if info.url.is_empty() {
-        info.servers.iter_mut().for_each(|s| s.manual = true);
-        info.raw_amnezia_configs.iter_mut().for_each(|c| c.manual = true);
+        Some((raw, true))
     }
-    // Срок мог выйти уже после последнего обновления.
-    refresh_expiry(&mut info);
-    enrich_server_support(&mut info.servers);
-    #[cfg(target_os = "windows")]
-    if was_plaintext {
-        let _ = save(app_data_dir, &info);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = was_plaintext;
-    Some(info)
 }
 
-pub fn save(app_data_dir: &Path, info: &SubscriptionInfo) -> Result<(), String> {
+pub fn load_all(app_data_dir: &Path) -> Vec<SubscriptionInfo> {
+    let Some((data, was_plaintext)) = read_store_raw(app_data_dir) else {
+        return Vec::new();
+    };
+
+    let mut migrated = false;
+    let mut list: Vec<SubscriptionInfo> = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
+        if v.get("subscriptions").and_then(|s| s.as_array()).is_some() {
+            match serde_json::from_value::<SubscriptionsStore>(v) {
+                Ok(store) => store.subscriptions,
+                Err(_) => return Vec::new(),
+            }
+        } else if let Ok(legacy) = serde_json::from_value::<SubscriptionInfo>(v) {
+            migrated = true;
+            if !legacy.url.trim().is_empty()
+                && legacy.servers.iter().any(|s| s.manual)
+                && legacy.servers.iter().any(|s| !s.manual)
+            {
+                let mut url_sub = legacy.clone();
+                url_sub.servers.retain(|s| !s.manual);
+                url_sub.raw_amnezia_configs.retain(|c| !c.manual);
+
+                let manual_servers: Vec<ServerProfile> =
+                    legacy.servers.into_iter().filter(|s| s.manual).collect();
+                let manual_cfgs: Vec<RawAmneziaConfig> =
+                    legacy.raw_amnezia_configs.into_iter().filter(|c| c.manual).collect();
+                let manual_sub = SubscriptionInfo {
+                    id: MANUAL_PROVIDER_ID.to_string(),
+                    url: String::new(),
+                    title: "Добавленные вручную".to_string(),
+                    is_active: true,
+                    is_unlimited: true,
+                    expire_timestamp: None,
+                    expire_label: "бессрочно".to_string(),
+                    upload_bytes: 0,
+                    download_bytes: 0,
+                    total_bytes: 0,
+                    devices_used: None,
+                    devices_limit: None,
+                    update_interval_hours: None,
+                    hwid: legacy.hwid,
+                    servers: manual_servers,
+                    raw_amnezia_configs: manual_cfgs,
+                    fetched_at: Utc::now().timestamp_millis(),
+                };
+                vec![url_sub, manual_sub]
+            } else {
+                vec![legacy]
+            }
+        } else {
+            return Vec::new();
+        }
+    } else {
+        return Vec::new();
+    };
+
+    for info in &mut list {
+        normalize_provider(info);
+    }
+    list.retain(|info| !info.servers.is_empty());
+
+    if migrated || was_plaintext {
+        #[cfg(target_os = "windows")]
+        let _ = save_all(app_data_dir, &list);
+        #[cfg(not(target_os = "windows"))]
+        if migrated {
+            let _ = save_all(app_data_dir, &list);
+        }
+    }
+    list
+}
+
+pub fn save_all(app_data_dir: &Path, subscriptions: &[SubscriptionInfo]) -> Result<(), String> {
+    if subscriptions.is_empty() {
+        return clear(app_data_dir);
+    }
     fs::create_dir_all(app_data_dir).map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
-    let json = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+    let store = SubscriptionsStore {
+        version: 2,
+        subscriptions: subscriptions.to_vec(),
+    };
+    let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     let payload = {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -244,9 +375,81 @@ pub fn save(app_data_dir: &Path, info: &SubscriptionInfo) -> Result<(), String> 
     let payload = json;
     // Через временный файл: сбой посреди записи не должен стереть все ключи.
     let tmp = app_data_dir.join("subscription.json.tmp");
-    fs::write(&tmp, payload).map_err(|e| format!("Не удалось сохранить подписку: {e}"))?;
+    fs::write(&tmp, payload).map_err(|e| format!("Не удалось сохранить подписки: {e}"))?;
     fs::rename(&tmp, app_data_dir.join("subscription.json"))
-        .map_err(|e| format!("Не удалось сохранить подписку: {e}"))
+        .map_err(|e| format!("Не удалось сохранить подписки: {e}"))
+}
+
+pub fn upsert_subscription(
+    app_data_dir: &Path,
+    mut fresh: SubscriptionInfo,
+) -> Result<Vec<SubscriptionInfo>, String> {
+    normalize_provider(&mut fresh);
+    let mut list = load_all(app_data_dir);
+    if let Some(existing) = list.iter_mut().find(|s| s.id == fresh.id) {
+        *existing = fresh;
+    } else {
+        list.push(fresh);
+    }
+    save_all(app_data_dir, &list)?;
+    Ok(list)
+}
+
+pub fn add_manual_servers(
+    app_data_dir: &Path,
+    parsed: SubscriptionInfo,
+) -> Result<Vec<SubscriptionInfo>, String> {
+    let mut list = load_all(app_data_dir);
+    let pos = match list.iter().position(|s| s.id == MANUAL_PROVIDER_ID) {
+        Some(i) => i,
+        None => {
+            list.push(SubscriptionInfo {
+                id: MANUAL_PROVIDER_ID.to_string(),
+                url: String::new(),
+                title: "Добавленные вручную".to_string(),
+                is_active: true,
+                is_unlimited: true,
+                expire_timestamp: None,
+                expire_label: "бессрочно".to_string(),
+                upload_bytes: 0,
+                download_bytes: 0,
+                total_bytes: 0,
+                devices_used: None,
+                devices_limit: None,
+                update_interval_hours: None,
+                hwid: parsed.hwid.clone(),
+                servers: Vec::new(),
+                raw_amnezia_configs: Vec::new(),
+                fetched_at: Utc::now().timestamp_millis(),
+            });
+            list.len() - 1
+        }
+    };
+
+    let group = &mut list[pos];
+    for srv in parsed.servers {
+        if !group.servers.iter().any(|s| s.raw == srv.raw) {
+            group.servers.push(srv);
+        }
+    }
+    for cfg in parsed.raw_amnezia_configs {
+        if !group.raw_amnezia_configs.iter().any(|c| c.content == cfg.content) {
+            group.raw_amnezia_configs.push(cfg);
+        }
+    }
+    normalize_provider(group);
+    save_all(app_data_dir, &list)?;
+    Ok(list)
+}
+
+pub fn remove_provider(
+    app_data_dir: &Path,
+    provider_id: &str,
+) -> Result<Vec<SubscriptionInfo>, String> {
+    let mut list = load_all(app_data_dir);
+    list.retain(|s| s.id != provider_id);
+    save_all(app_data_dir, &list)?;
+    Ok(list)
 }
 
 fn refresh_expiry(info: &mut SubscriptionInfo) {
@@ -257,20 +460,6 @@ fn refresh_expiry(info: &mut SubscriptionInfo) {
     info.expire_label = label;
 }
 
-/// Переносит в свежую подписку ключи, добавленные вручную.
-pub fn keep_manual(fresh: &mut SubscriptionInfo, old: SubscriptionInfo) {
-    for srv in old.servers.into_iter().filter(|s| s.manual) {
-        if !fresh.servers.iter().any(|s| s.raw == srv.raw) {
-            fresh.servers.push(srv);
-        }
-    }
-    for cfg in old.raw_amnezia_configs.into_iter().filter(|c| c.manual) {
-        if !fresh.raw_amnezia_configs.iter().any(|c| c.content == cfg.content) {
-            fresh.raw_amnezia_configs.push(cfg);
-        }
-    }
-}
-
 pub fn clear(app_data_dir: &Path) -> Result<(), String> {
     let path = app_data_dir.join("subscription.json");
     if path.exists() {
@@ -279,52 +468,30 @@ pub fn clear(app_data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn delete_server(app_data_dir: &Path, server_id: &str) -> Result<Option<SubscriptionInfo>, String> {
-    let Some(mut info) = load_saved(app_data_dir) else {
-        return Ok(None);
+pub fn delete_server(app_data_dir: &Path, server_id: &str) -> Result<Vec<SubscriptionInfo>, String> {
+    let mut list = load_all(app_data_dir);
+    let mut target: Option<(usize, usize)> = None;
+    for (pi, provider) in list.iter().enumerate() {
+        if let Some(si) = provider.servers.iter().position(|s| s.id == server_id) {
+            target = Some((pi, si));
+            break;
+        }
+    }
+    let Some((pi, si)) = target else {
+        return Ok(list);
     };
-    let Some(pos) = info.servers.iter().position(|s| s.id == server_id) else {
-        return Ok(Some(info));
-    };
-    if !info.servers[pos].manual && !info.url.is_empty() {
+    if list[pi].id != MANUAL_PROVIDER_ID {
         return Err("Серверы из подписки нельзя удалять по отдельности — удалите саму подписку".to_string());
     }
-    let removed_raw = info.servers.remove(pos).raw;
-    if !info.servers.iter().any(|s| s.raw == removed_raw) {
-        info.raw_amnezia_configs.retain(|c| c.content != removed_raw);
+    let removed_raw = list[pi].servers.remove(si).raw;
+    if !list[pi].servers.iter().any(|s| s.raw == removed_raw) {
+        list[pi].raw_amnezia_configs.retain(|c| c.content != removed_raw);
     }
-    if info.servers.is_empty() {
-        clear(app_data_dir)?;
-        return Ok(None);
+    if list[pi].servers.is_empty() {
+        list.remove(pi);
     }
-    save(app_data_dir, &info)?;
-    Ok(Some(info))
-}
-
-pub fn remove_subscription_only(app_data_dir: &Path) -> Result<Option<SubscriptionInfo>, String> {
-    let Some(mut info) = load_saved(app_data_dir) else {
-        return Ok(None);
-    };
-    info.servers.retain(|s| s.manual);
-    info.raw_amnezia_configs.retain(|c| c.manual);
-    if info.servers.is_empty() {
-        clear(app_data_dir)?;
-        return Ok(None);
-    }
-    info.url = String::new();
-    info.title = "Локальный профиль".to_string();
-    info.is_active = true;
-    info.is_unlimited = true;
-    info.expire_timestamp = None;
-    info.expire_label = "бессрочно".to_string();
-    info.upload_bytes = 0;
-    info.download_bytes = 0;
-    info.total_bytes = 0;
-    info.devices_used = None;
-    info.devices_limit = None;
-    info.update_interval_hours = None;
-    save(app_data_dir, &info)?;
-    Ok(Some(info))
+    save_all(app_data_dir, &list)?;
+    Ok(list)
 }
 
 const FETCH_PROFILES: &[(&str, bool, Option<&str>)] = &[
@@ -931,6 +1098,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         }
     }
@@ -963,6 +1132,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         } else if lower.starts_with("trojan://") {
             let parsed = Url::parse(trimmed).ok();
@@ -988,6 +1159,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         } else if lower.starts_with("ss://") {
             let (addr, port) = parse_ss_endpoint(trimmed).unwrap_or(("unknown".to_string(), 8388));
@@ -1008,6 +1181,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         } else if lower.starts_with("vmess://") {
             if let Some((addr, port, ps)) = parse_vmess_summary(trimmed) {
@@ -1027,6 +1202,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                     manual: false,
                     transport: None,
                     unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
                 });
             }
         } else if lower.starts_with("hysteria2://") || lower.starts_with("hy2://") {
@@ -1053,6 +1230,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         } else if lower.starts_with("tuic://") {
             let parsed = Url::parse(trimmed).ok();
@@ -1078,6 +1257,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         } else if lower.starts_with("amneziawg://")
             || lower.starts_with("awg://")
@@ -1112,6 +1293,8 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             });
         }
     }
@@ -1122,6 +1305,7 @@ fn parse_response(url: &str, headers: &HeaderMap, body: &str, hwid: &str) -> Sub
     enrich_server_support(&mut servers);
 
     let mut info = SubscriptionInfo {
+        id: make_provider_id(url),
         url: url.to_string(),
         title,
         is_active,
@@ -1469,6 +1653,8 @@ fn xray_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) -> 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "trojan" => {
@@ -1509,6 +1695,8 @@ fn xray_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) -> 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "shadowsocks" => {
@@ -1549,6 +1737,8 @@ fn xray_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) -> 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "vmess" => {
@@ -1609,6 +1799,8 @@ fn xray_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) -> 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         _ => None,
@@ -1747,6 +1939,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "trojan" => {
@@ -1772,6 +1966,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "shadowsocks" => {
@@ -1795,6 +1991,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "vmess" => {
@@ -1833,6 +2031,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "hysteria2" => {
@@ -1862,6 +2062,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         "tuic" => {
@@ -1894,6 +2096,8 @@ fn singbox_outbound_to_server(ob: &serde_json::Value, doc_remark: Option<&str>) 
                 manual: false,
                 transport: None,
                 unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
             })
         }
         _ => None,
@@ -1972,11 +2176,16 @@ mod tests {
 
     #[test]
     fn refresh_keeps_manual_keys() {
-        let old = parse_manual(CONF, None, "h").unwrap();
-        let mut fresh = parse_response("https://x", &HeaderMap::new(), VLESS, "h");
-        keep_manual(&mut fresh, old);
-        assert_eq!(fresh.servers.len(), 2);
-        assert_eq!(fresh.raw_amnezia_configs.len(), 1);
+        let dir = temp_store_dir("keep_manual");
+        let manual = parse_manual(CONF, None, "h").unwrap();
+        let list = add_manual_servers(&dir, manual).unwrap();
+        assert_eq!(list.len(), 1);
+        let fresh = parse_response("https://x", &HeaderMap::new(), VLESS, "h");
+        let list = upsert_subscription(&dir, fresh).unwrap();
+        assert_eq!(list.len(), 2);
+        let total_servers: usize = list.iter().map(|s| s.servers.len()).sum();
+        assert_eq!(total_servers, 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2045,36 +2254,41 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
 
         let manual = parse_manual(CONF, Some("Мой AWG"), "h").unwrap();
-        let mut sub = parse_response("https://example.invalid/sub", &HeaderMap::new(), VLESS, "h");
-        keep_manual(&mut sub, manual);
-        save(&dir, &sub).unwrap();
-        assert_eq!(sub.servers.len(), 2);
-        assert_eq!(sub.raw_amnezia_configs.len(), 1);
+        let sub = parse_response("https://example.invalid/sub", &HeaderMap::new(), VLESS, "h");
+        let list = upsert_subscription(&dir, sub).unwrap();
+        let sub_id = list[0].id.clone();
+        let sub_srv_id = list[0].servers[0].id.clone();
+        let list = add_manual_servers(&dir, manual).unwrap();
+        assert_eq!(list.len(), 2);
 
         // Subscription server cannot be deleted individually
-        let sub_id = sub.servers.iter().find(|s| !s.manual).unwrap().id.clone();
-        assert!(delete_server(&dir, &sub_id).is_err());
+        assert!(delete_server(&dir, &sub_srv_id).is_err());
 
-        // Delete the manual AWG key and verify both lists shrink
-        let awg_id = sub.servers.iter().find(|s| s.manual).unwrap().id.clone();
-        let after_del = delete_server(&dir, &awg_id).unwrap().unwrap();
-        assert_eq!(after_del.servers.len(), 1);
-        assert_eq!(after_del.raw_amnezia_configs.len(), 0);
+        // Delete the manual AWG key and verify manual group is removed
+        let awg_id = list
+            .iter()
+            .find(|p| p.id == MANUAL_PROVIDER_ID)
+            .unwrap()
+            .servers[0]
+            .id
+            .clone();
+        let after_del = delete_server(&dir, &awg_id).unwrap();
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(after_del[0].raw_amnezia_configs.len(), 0);
 
-        // Re-add manual AWG key, then remove only the subscription
-        let mut with_both = after_del;
-        keep_manual(&mut with_both, parse_manual(CONF, Some("Мой AWG"), "h").unwrap());
-        save(&dir, &with_both).unwrap();
-        let manual_only = remove_subscription_only(&dir).unwrap().unwrap();
-        assert_eq!(manual_only.servers.len(), 1);
-        assert!(manual_only.servers[0].manual);
-        assert!(manual_only.url.is_empty());
-        assert_eq!(manual_only.raw_amnezia_configs.len(), 1);
+        // Re-add manual AWG key, then remove only the URL subscription
+        add_manual_servers(&dir, parse_manual(CONF, Some("Мой AWG"), "h").unwrap()).unwrap();
+        let manual_only = remove_provider(&dir, &sub_id).unwrap();
+        assert_eq!(manual_only.len(), 1);
+        assert_eq!(manual_only[0].id, MANUAL_PROVIDER_ID);
+        assert!(manual_only[0].servers[0].manual);
+        assert!(manual_only[0].url.is_empty());
+        assert_eq!(manual_only[0].raw_amnezia_configs.len(), 1);
 
-        // Delete the last remaining server — clears storage and returns None
-        let last_id = manual_only.servers[0].id.clone();
+        // Delete the last remaining server — clears storage and returns empty vec
+        let last_id = manual_only[0].servers[0].id.clone();
         let empty = delete_server(&dir, &last_id).unwrap();
-        assert!(empty.is_none());
+        assert!(empty.is_empty());
         assert!(!dir.join("subscription.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
@@ -2087,21 +2301,22 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
 
         let info = parse_manual(VLESS, Some("TestSub"), "hwid-1").unwrap();
-        save(&dir, &info).unwrap();
+        save_all(&dir, std::slice::from_ref(&info)).unwrap();
 
         let disk = fs::read_to_string(dir.join("subscription.json")).unwrap();
         assert!(disk.starts_with(DPAPI_PREFIX));
         assert!(!disk.contains("vless://"));
 
-        let loaded = load_saved(&dir).expect("must decrypt DPAPI file");
-        assert_eq!(loaded.servers.len(), 1);
-        assert_eq!(loaded.servers[0].raw, VLESS);
+        let loaded = load_all(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].servers[0].raw, VLESS);
 
         // Simulate legacy plaintext subscription.json from v0.2.0 / v0.3.0
         let legacy_json = serde_json::to_string_pretty(&info).unwrap();
         fs::write(dir.join("subscription.json"), legacy_json).unwrap();
-        let migrated = load_saved(&dir).expect("must load legacy plaintext");
-        assert_eq!(migrated.servers[0].raw, VLESS);
+        let migrated = load_all(&dir);
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].servers[0].raw, VLESS);
 
         let disk_after = fs::read_to_string(dir.join("subscription.json")).unwrap();
         assert!(disk_after.starts_with(DPAPI_PREFIX));
@@ -2161,6 +2376,8 @@ mod tests {
             manual: false,
             transport: None,
             unsupported_reason: None,
+                provider_id: String::new(),
+                provider_title: String::new(),
         };
 
         // Multi-server bot stub where one entry has "не поддерживается" and another has a normal host
@@ -2392,5 +2609,140 @@ mod tests {
 
         assert!(info.servers[2].transport.is_none());
         assert!(info.servers[2].unsupported_reason.is_none());
+    }
+
+    fn temp_store_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("clonet-sub-test-{}-{}", name, uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn migrates_legacy_mixed_v1_to_v2_store() {
+        let dir = temp_store_dir("migrate");
+        let legacy = SubscriptionInfo {
+            id: String::new(),
+            url: "https://provider-a.example.net/sub".to_string(),
+            title: "Provider A".to_string(),
+            is_active: true,
+            is_unlimited: true,
+            expire_timestamp: None,
+            expire_label: "бессрочно".to_string(),
+            upload_bytes: 0,
+            download_bytes: 0,
+            total_bytes: 0,
+            devices_used: None,
+            devices_limit: None,
+            update_interval_hours: None,
+            hwid: "h".to_string(),
+            servers: vec![
+                ServerProfile {
+                    id: "old-1".to_string(),
+                    name: "FI".to_string(),
+                    country: "FI".to_string(),
+                    protocol: ProtocolType::Vless,
+                    address: "fi.example.net".to_string(),
+                    port: 443,
+                    raw: "vless://00000000-0000-0000-0000-000000000001@fi.example.net:443?security=tls#FI".to_string(),
+                    manual: false,
+                    transport: None,
+                    unsupported_reason: None,
+                    provider_id: String::new(),
+                    provider_title: String::new(),
+                },
+                ServerProfile {
+                    id: "old-2".to_string(),
+                    name: "Manual DE".to_string(),
+                    country: "Manual DE".to_string(),
+                    protocol: ProtocolType::Vless,
+                    address: "de.example.net".to_string(),
+                    port: 443,
+                    raw: "vless://00000000-0000-0000-0000-000000000002@de.example.net:443?security=tls#DE".to_string(),
+                    manual: true,
+                    transport: None,
+                    unsupported_reason: None,
+                    provider_id: String::new(),
+                    provider_title: String::new(),
+                },
+            ],
+            raw_amnezia_configs: Vec::new(),
+            fetched_at: 1000,
+        };
+        let raw_json = serde_json::to_string_pretty(&legacy).unwrap();
+        fs::write(dir.join("subscription.json"), raw_json).unwrap();
+
+        let loaded = load_all(&dir);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].title, "Provider A");
+        assert_eq!(loaded[0].servers.len(), 1);
+        assert!(!loaded[0].servers[0].manual);
+        assert_eq!(loaded[1].id, MANUAL_PROVIDER_ID);
+        assert_eq!(loaded[1].servers.len(), 1);
+        assert!(loaded[1].servers[0].manual);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_subscription_upsert_delete_and_manual_isolation() {
+        let dir = temp_store_dir("crud");
+        let sub_a = parse_response(
+            "https://a.example.net/sub",
+            &HeaderMap::new(),
+            "vless://00000000-0000-0000-0000-000000000001@fi.example.net:443?security=tls#FI",
+            "h",
+        );
+        let sub_b = parse_response(
+            "https://b.example.net/sub",
+            &HeaderMap::new(),
+            "vless://00000000-0000-0000-0000-000000000001@fi.example.net:443?security=tls#FI",
+            "h",
+        );
+
+        let list = upsert_subscription(&dir, sub_a).unwrap();
+        assert_eq!(list.len(), 1);
+
+        // Adding 2nd subscription preserves the 1st and scopes server IDs so identical keys don't collide.
+        let list = upsert_subscription(&dir, sub_b).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_ne!(list[0].servers[0].id, list[1].servers[0].id);
+
+        // Updating existing subscription URL updates in place without duplicating.
+        let mut sub_a_updated = parse_response(
+            "https://a.example.net/sub",
+            &HeaderMap::new(),
+            "vless://00000000-0000-0000-0000-000000000003@se.example.net:443?security=tls#SE",
+            "h",
+        );
+        sub_a_updated.title = "Provider A v2".to_string();
+        let list = upsert_subscription(&dir, sub_a_updated).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].title, "Provider A v2");
+        assert_eq!(list[0].servers[0].name, "SE");
+
+        // Deleting a server from a URL subscription is rejected.
+        let url_srv_id = list[0].servers[0].id.clone();
+        assert!(delete_server(&dir, &url_srv_id).is_err());
+
+        // Adding a manual key and deleting it works cleanly without touching URL subscriptions.
+        let manual = parse_manual(
+            "vless://00000000-0000-0000-0000-000000000004@nl.example.net:443?security=tls#NL",
+            None,
+            "h",
+        )
+        .unwrap();
+        let list = add_manual_servers(&dir, manual).unwrap();
+        assert_eq!(list.len(), 3);
+        let manual_srv_id = list[2].servers[0].id.clone();
+        let list = delete_server(&dir, &manual_srv_id).unwrap();
+        assert_eq!(list.len(), 2);
+
+        // Removing one provider keeps the other.
+        let sub_a_id = list[0].id.clone();
+        let list = remove_provider(&dir, &sub_a_id).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].url, "https://b.example.net/sub");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

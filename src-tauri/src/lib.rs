@@ -156,24 +156,42 @@ fn get_hwid(app: AppHandle) -> String {
 }
 
 #[tauri::command(async)]
-fn load_saved_subscription(app: AppHandle) -> Option<SubscriptionInfo> {
-    subscription::load_saved(&data_dir(&app))
+fn load_subscriptions(app: AppHandle) -> Vec<SubscriptionInfo> {
+    subscription::load_all(&data_dir(&app))
 }
 
 #[tauri::command]
-async fn fetch_subscription(app: AppHandle, url: String) -> Result<SubscriptionInfo, String> {
+async fn fetch_subscription(app: AppHandle, url: String) -> Result<Vec<SubscriptionInfo>, String> {
     let dir = data_dir(&app);
     let url = check_web_url(&url)?;
     let device = {
         let dir = dir.clone();
         blocking(move || hwid::get_device_headers(&dir)).await?
     };
-    let mut info = subscription::fetch(&url, &device, Some(&dir)).await?;
-    if let Some(old) = subscription::load_saved(&dir) {
-        subscription::keep_manual(&mut info, old);
-    }
-    subscription::save(&dir, &info)?;
-    Ok(info)
+    let info = subscription::fetch(&url, &device, Some(&dir)).await?;
+    subscription::upsert_subscription(&dir, info)
+}
+
+#[tauri::command]
+async fn refresh_subscription(
+    app: AppHandle,
+    sub_id: String,
+) -> Result<Vec<SubscriptionInfo>, String> {
+    let dir = data_dir(&app);
+    let list = subscription::load_all(&dir);
+    let target_url = list
+        .into_iter()
+        .find(|s| s.id == sub_id)
+        .map(|s| s.url)
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| "Подписка не найдена".to_string())?;
+    let url = check_web_url(&target_url)?;
+    let device = {
+        let dir = dir.clone();
+        blocking(move || hwid::get_device_headers(&dir)).await?
+    };
+    let info = subscription::fetch(&url, &device, Some(&dir)).await?;
+    subscription::upsert_subscription(&dir, info)
 }
 
 #[tauri::command(async)]
@@ -181,32 +199,11 @@ fn import_manual_config(
     app: AppHandle,
     content: String,
     title: Option<String>,
-) -> Result<SubscriptionInfo, String> {
+) -> Result<Vec<SubscriptionInfo>, String> {
     let dir = data_dir(&app);
     let device = hwid::get_device_headers(&dir);
     let parsed = subscription::parse_manual(&content, title.as_deref(), &device.hwid)?;
-    // Merge into existing saved subscription/profile list if present, avoiding duplicate IDs
-    let final_info = if let Some(mut existing) = subscription::load_saved(&dir) {
-        for srv in parsed.servers {
-            if !existing.servers.iter().any(|s| s.raw == srv.raw) {
-                existing.servers.push(srv);
-            }
-        }
-        for cfg in parsed.raw_amnezia_configs {
-            if !existing
-                .raw_amnezia_configs
-                .iter()
-                .any(|c| c.content == cfg.content)
-            {
-                existing.raw_amnezia_configs.push(cfg);
-            }
-        }
-        existing
-    } else {
-        parsed
-    };
-    subscription::save(&dir, &final_info)?;
-    Ok(final_info)
+    subscription::add_manual_servers(&dir, parsed)
 }
 
 #[tauri::command]
@@ -215,13 +212,13 @@ fn clear_subscription(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn delete_server(app: AppHandle, server_id: String) -> Result<Option<SubscriptionInfo>, String> {
-    subscription::delete_server(&data_dir(&app), &server_id)
+fn remove_subscription(app: AppHandle, sub_id: String) -> Result<Vec<SubscriptionInfo>, String> {
+    subscription::remove_provider(&data_dir(&app), &sub_id)
 }
 
 #[tauri::command(async)]
-fn remove_subscription_only(app: AppHandle) -> Result<Option<SubscriptionInfo>, String> {
-    subscription::remove_subscription_only(&data_dir(&app))
+fn delete_server(app: AppHandle, server_id: String) -> Result<Vec<SubscriptionInfo>, String> {
+    subscription::delete_server(&data_dir(&app), &server_id)
 }
 
 #[tauri::command]
@@ -488,12 +485,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_hwid,
-            load_saved_subscription,
+            load_subscriptions,
             fetch_subscription,
+            refresh_subscription,
             import_manual_config,
             clear_subscription,
+            remove_subscription,
             delete_server,
-            remove_subscription_only,
             get_vpn_status,
             connect_vpn,
             disconnect_vpn,

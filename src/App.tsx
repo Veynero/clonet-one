@@ -55,7 +55,7 @@ export default function App() {
     );
   }
 
-  const isEmpty = !c.sub || c.sub.servers.length === 0;
+  const isEmpty = c.allServers.length === 0;
   const fullStart = isEmpty && c.tab === "home";
 
   const stateLabel =
