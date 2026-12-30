@@ -49,6 +49,7 @@ interface RulesState {
   enabled: boolean;
   mode: SplitTunnelMode;
   apps: AppRule[];
+  bypass_ru: boolean;
 }
 
 const RULES_KEY = "clonet_rules_v2";
@@ -86,7 +87,12 @@ function loadRules(): RulesState {
     if (v2) {
       const p = JSON.parse(v2) as Partial<RulesState>;
       const mode: SplitTunnelMode = p.mode === "bypass" ? "bypass" : "only_proxy";
-      return { enabled: Boolean(p.enabled), mode, apps: Array.isArray(p.apps) ? p.apps : [] };
+      return {
+        enabled: Boolean(p.enabled),
+        mode,
+        apps: Array.isArray(p.apps) ? p.apps : [],
+        bypass_ru: Boolean(p.bypass_ru),
+      };
     }
     // Migrate the previous "only through VPN" list.
     const old = localStorage.getItem("clonet_split_tunnel");
@@ -101,12 +107,12 @@ function loadRules(): RulesState {
         : Array.isArray(p.apps)
           ? p.apps
           : [];
-      return { enabled: Boolean(p.enabled), mode: "only_proxy", apps };
+      return { enabled: Boolean(p.enabled), mode: "only_proxy", apps, bypass_ru: false };
     }
   } catch {
     // ignore corrupted storage
   }
-  return { enabled: false, mode: "only_proxy", apps: [] };
+  return { enabled: false, mode: "only_proxy", apps: [], bypass_ru: false };
 }
 
 function loadSnow(): boolean {
@@ -431,6 +437,7 @@ export function useClonet() {
         enabled: rules.enabled,
         mode: rules.mode,
         apps: rules.apps,
+        bypass_ru: rules.bypass_ru,
       };
       const next = await connectVpn(selectedServer, payload);
       setVpn(next);
@@ -648,6 +655,11 @@ export function useClonet() {
     [rules, saveRules]
   );
 
+  const setBypassRu = useCallback(
+    (bypass_ru: boolean) => saveRules({ ...rules, bypass_ru }),
+    [rules, saveRules]
+  );
+
   const addRule = useCallback(
     (rule: AppRule) => {
       const key = (rule.path || rule.name).toLowerCase();
@@ -759,6 +771,7 @@ export function useClonet() {
     rulesActive,
     setRulesEnabled,
     setRulesMode,
+    setBypassRu,
     addRule,
     removeRule,
     toggleRuleMatch,

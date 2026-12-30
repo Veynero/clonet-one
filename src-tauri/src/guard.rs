@@ -9,6 +9,14 @@ use serde_json::Value;
 
 const MAX_LEN: usize = 1024 * 1024;
 
+#[allow(dead_code)]
+pub const ALLOWED_RULE_SET_FILES: &[&str] = &[
+    "geosite-category-ru.srs",
+    "geosite-tld-ru.srs",
+    "geosite-category-bank-ru.srs",
+    "geoip-ru.srs",
+];
+
 fn only_keys(v: &Value, allowed: &[&str], place: &str) -> Result<(), String> {
     let obj = v
         .as_object()
@@ -59,9 +67,14 @@ pub fn check_singbox(config_json: &str) -> Result<(), String> {
         only_keys(log, &["level", "timestamp"], "log")?;
     }
     if let Some(dns) = cfg.get("dns") {
-        only_keys(dns, &["servers", "final", "strategy"], "dns")?;
+        only_keys(dns, &["servers", "rules", "final", "strategy"], "dns")?;
         for s in list(&dns["servers"], "dns.servers")? {
             only_keys(s, &["tag", "type", "server", "detour"], "dns.servers")?;
+        }
+        if let Some(rules) = dns.get("rules") {
+            for r in list(rules, "dns.rules")? {
+                only_keys(r, &["rule_set", "server"], "dns.rules")?;
+            }
         }
     }
     for i in list(&cfg["inbounds"], "inbounds")? {
@@ -71,7 +84,14 @@ pub fn check_singbox(config_json: &str) -> Result<(), String> {
         only_keys(
             i,
             &[
-                "type", "tag", "interface_name", "address", "auto_route", "strict_route", "stack",
+                "type",
+                "tag",
+                "interface_name",
+                "address",
+                "auto_route",
+                "strict_route",
+                "route_exclude_address",
+                "stack",
             ],
             "inbounds",
         )?;
@@ -165,15 +185,42 @@ pub fn check_singbox(config_json: &str) -> Result<(), String> {
     if let Some(route) = cfg.get("route") {
         only_keys(
             route,
-            &["auto_detect_interface", "default_domain_resolver", "rules", "final"],
+            &[
+                "auto_detect_interface",
+                "default_domain_resolver",
+                "rule_set",
+                "rules",
+                "final",
+            ],
             "route",
         )?;
+        if let Some(rule_sets) = route.get("rule_set") {
+            for rs in list(rule_sets, "route.rule_set")? {
+                only_keys(rs, &["tag", "type", "format", "path"], "route.rule_set")?;
+                if rs["type"] != "local" || rs["format"] != "binary" {
+                    return Err("Конфиг отклонён службой: разрешены только локальные бинарные наборы правил".to_string());
+                }
+                let path = rs["path"].as_str().unwrap_or("");
+                if !ALLOWED_RULE_SET_FILES.contains(&path) {
+                    return Err(format!("Конфиг отклонён службой: недопустимый файл правил {path}"));
+                }
+            }
+        }
         for r in list(&route["rules"], "route.rules")? {
             only_keys(
                 r,
                 &[
-                    "action", "protocol", "ip_is_private", "process_name", "process_path",
-                    "process_path_regex", "network", "port", "outbound",
+                    "action",
+                    "protocol",
+                    "ip_is_private",
+                    "ip_cidr",
+                    "rule_set",
+                    "process_name",
+                    "process_path",
+                    "process_path_regex",
+                    "network",
+                    "port",
+                    "outbound",
                 ],
                 "route.rules",
             )?;
@@ -239,6 +286,14 @@ mod tests {
         assert!(check_singbox(bad_hy2).is_err());
         let bad_tr = r#"{"inbounds":[],"outbounds":[{"type":"trojan","tls":{"certificate_path":"C:\\x"}}]}"#;
         assert!(check_singbox(bad_tr).is_err());
+        let bad_rs_remote = r#"{"inbounds":[],"outbounds":[],"route":{"rule_set":[{"tag":"x","type":"remote","format":"binary","path":"geoip-ru.srs"}],"rules":[]}}"#;
+        assert!(check_singbox(bad_rs_remote).is_err());
+        let bad_rs_path = r#"{"inbounds":[],"outbounds":[],"route":{"rule_set":[{"tag":"x","type":"local","format":"binary","path":"../x.srs"}],"rules":[]}}"#;
+        assert!(check_singbox(bad_rs_path).is_err());
+        let bad_rs_abs = r#"{"inbounds":[],"outbounds":[],"route":{"rule_set":[{"tag":"x","type":"local","format":"binary","path":"C:\\x.srs"}],"rules":[]}}"#;
+        assert!(check_singbox(bad_rs_abs).is_err());
+        let ok_rs = r#"{"dns":{"servers":[{"tag":"direct-dns","type":"udp","server":"77.88.8.8"}],"rules":[{"rule_set":["geosite-ru"],"server":"direct-dns"}]},"inbounds":[{"type":"tun","tag":"tun-in","route_exclude_address":["203.0.113.10/32"]}],"outbounds":[],"route":{"rule_set":[{"tag":"geosite-ru","type":"local","format":"binary","path":"geosite-category-ru.srs"}],"rules":[{"ip_cidr":["203.0.113.10/32"],"outbound":"direct"},{"rule_set":["geosite-ru"],"outbound":"direct"}]}}"#;
+        assert!(check_singbox(ok_rs).is_ok());
 
         let head = "[Interface]\nPrivateKey = a\n";
         assert!(check_awg(&format!("{head}PostUp = calc\n[Peer]\n"), None).is_err());

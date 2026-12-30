@@ -46,6 +46,18 @@ pub struct SplitTunnelConfig {
     pub mode: SplitTunnelMode,
     #[serde(default)]
     pub apps: Vec<AppRule>,
+    #[serde(default)]
+    pub bypass_ru: bool,
+}
+
+impl SplitTunnelConfig {
+    pub fn has_app_rules(&self) -> bool {
+        self.enabled && !self.apps.is_empty()
+    }
+
+    pub fn needs_router(&self) -> bool {
+        self.has_app_rules() || self.bypass_ru
+    }
 }
 
 /// Inspects a server profile's transport name and whether the bundled sing-box core supports it.
@@ -765,13 +777,67 @@ pub fn vless_uri_to_singbox_tun_json(
     build_singbox_tun_json(proxy, split_tunnel, &[])
 }
 
+/// Extracts `Endpoint = host:port` entries from an AmneziaWG `.conf`, resolves hostnames
+/// before the tunnel comes up, and returns unique `/32` or `/128` CIDRs so Windows routes
+/// encrypted WireGuard UDP packets directly without looping through `clonet-tun`.
+pub fn extract_awg_endpoint_cidrs(conf_text: &str) -> Vec<String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+
+    let mut out: Vec<String> = Vec::new();
+    let mut push_ip = |ip: IpAddr| {
+        let cidr = match ip {
+            IpAddr::V4(v4) => format!("{v4}/32"),
+            IpAddr::V6(v6) => format!("{v6}/128"),
+        };
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    };
+
+    for raw_line in conf_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("endpoint") {
+            continue;
+        }
+        let endpoint = val.trim();
+        if endpoint.is_empty() {
+            continue;
+        }
+
+        // Direct IPv4 / bracketed IPv6 literal with port
+        if let Ok(sock) = endpoint.parse::<std::net::SocketAddr>() {
+            push_ip(sock.ip());
+            continue;
+        }
+        // Bare IP without port
+        if let Ok(ip) = endpoint.trim_matches(['[', ']']).parse::<IpAddr>() {
+            push_ip(ip);
+            continue;
+        }
+        // Hostname:port resolved via system DNS before TUN starts
+        if let Ok(addrs) = endpoint.to_socket_addrs() {
+            for sock in addrs {
+                push_ip(sock.ip());
+            }
+        }
+    }
+    out
+}
+
 /// Builds a sing-box v1.12+ TUN config JSON routing traffic through a local SOCKS5 proxy
 /// (used for AmneziaWG userspace `awg-wireproxy.exe`), while always keeping `awg-wireproxy.exe`
-/// direct to prevent routing loops.
+/// and its resolved endpoint IPs direct to prevent routing loops.
 pub fn socks5_to_singbox_tun_json(
     host: &str,
     port: u16,
     split_tunnel: &SplitTunnelConfig,
+    exclude_cidrs: &[String],
 ) -> Result<String, String> {
     let proxy = json!({
         "type": "socks",
@@ -780,7 +846,13 @@ pub fn socks5_to_singbox_tun_json(
         "server_port": port,
         "version": "5"
     });
-    build_singbox_tun_json(proxy, split_tunnel, &["awg-wireproxy.exe"])
+    build_singbox_tun_json_ex(
+        proxy,
+        split_tunnel,
+        &["awg-wireproxy.exe"],
+        exclude_cidrs,
+        true,
+    )
 }
 
 /// Prepares an AmneziaWG INI config for `awg-wireproxy.exe`:
@@ -921,11 +993,28 @@ fn build_singbox_tun_json(
     split_tunnel: &SplitTunnelConfig,
     extra_direct_processes: &[&str],
 ) -> Result<String, String> {
+    build_singbox_tun_json_ex(proxy, split_tunnel, extra_direct_processes, &[], false)
+}
+
+fn build_singbox_tun_json_ex(
+    proxy: Value,
+    split_tunnel: &SplitTunnelConfig,
+    extra_direct_processes: &[&str],
+    exclude_cidrs: &[String],
+    reject_quic: bool,
+) -> Result<String, String> {
     let mut rules = vec![
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
         json!({ "ip_is_private": true, "outbound": "direct" }),
     ];
+
+    if !exclude_cidrs.is_empty() {
+        rules.push(json!({
+            "ip_cidr": exclude_cidrs,
+            "outbound": "direct"
+        }));
+    }
 
     if !extra_direct_processes.is_empty() {
         rules.push(json!({
@@ -938,7 +1027,56 @@ fn build_singbox_tun_json(
     // TCP DNS works reliably both over SOCKS5 (AWG router) and on nodes that block UDP-53.
     let dns_type = "tcp";
 
-    if split_tunnel.enabled && !split_tunnel.apps.is_empty() {
+    let mut rule_sets: Vec<Value> = Vec::new();
+    let mut dns_rules: Vec<Value> = Vec::new();
+
+    if split_tunnel.bypass_ru {
+        rule_sets.extend([
+            json!({
+                "tag": "geosite-ru",
+                "type": "local",
+                "format": "binary",
+                "path": "geosite-category-ru.srs"
+            }),
+            json!({
+                "tag": "geosite-tld-ru",
+                "type": "local",
+                "format": "binary",
+                "path": "geosite-tld-ru.srs"
+            }),
+            json!({
+                "tag": "geosite-bank-ru",
+                "type": "local",
+                "format": "binary",
+                "path": "geosite-category-bank-ru.srs"
+            }),
+            json!({
+                "tag": "geoip-ru",
+                "type": "local",
+                "format": "binary",
+                "path": "geoip-ru.srs"
+            }),
+        ]);
+        dns_rules.push(json!({
+            "rule_set": ["geosite-ru", "geosite-tld-ru", "geosite-bank-ru"],
+            "server": "direct-dns"
+        }));
+        rules.push(json!({
+            "rule_set": ["geosite-ru", "geosite-tld-ru", "geosite-bank-ru", "geoip-ru"],
+            "outbound": "direct"
+        }));
+    }
+
+    if reject_quic {
+        // After RU direct rule so RU sites can still use HTTP/3 directly,
+        // while proxied browser traffic falls back to TCP over SOCKS5 immediately.
+        rules.push(json!({
+            "protocol": "quic",
+            "action": "reject"
+        }));
+    }
+
+    if split_tunnel.has_app_rules() {
         let mut processes: Vec<String> = Vec::new();
         for app in &split_tunnel.apps {
             let trimmed_path = app.path.trim();
@@ -977,38 +1115,57 @@ fn build_singbox_tun_json(
         }));
     }
 
+    let mut dns_obj = json!({
+        "servers": [
+            {
+                "tag": "remote",
+                "type": dns_type,
+                "server": "1.1.1.1",
+                "detour": "proxy"
+            },
+            {
+                "tag": "direct-dns",
+                "type": "udp",
+                "server": "77.88.8.8"
+            }
+        ],
+        "final": "remote",
+        "strategy": "ipv4_only"
+    });
+    if !dns_rules.is_empty() {
+        dns_obj["rules"] = Value::Array(dns_rules);
+    }
+
+    let mut tun_inbound = json!({
+        "type": "tun",
+        "tag": "tun-in",
+        "interface_name": "clonet-tun",
+        "address": ["172.19.0.1/30"],
+        "auto_route": true,
+        "strict_route": false,
+        "stack": "mixed"
+    });
+    if !exclude_cidrs.is_empty() {
+        tun_inbound["route_exclude_address"] = json!(exclude_cidrs);
+    }
+
+    let mut route_obj = json!({
+        "auto_detect_interface": true,
+        "default_domain_resolver": "direct-dns",
+        "rules": rules,
+        "final": final_outbound
+    });
+    if !rule_sets.is_empty() {
+        route_obj["rule_set"] = Value::Array(rule_sets);
+    }
+
     let config: Value = json!({
         "log": {
             "level": "warn",
             "timestamp": true
         },
-        "dns": {
-            "servers": [
-                {
-                    "tag": "remote",
-                    "type": dns_type,
-                    "server": "1.1.1.1",
-                    "detour": "proxy"
-                },
-                {
-                    "tag": "local",
-                    "type": "local"
-                }
-            ],
-            "final": "remote",
-            "strategy": "ipv4_only"
-        },
-        "inbounds": [
-            {
-                "type": "tun",
-                "tag": "tun-in",
-                "interface_name": "clonet-tun",
-                "address": ["172.19.0.1/30"],
-                "auto_route": true,
-                "strict_route": false,
-                "stack": "mixed"
-            }
-        ],
+        "dns": dns_obj,
+        "inbounds": [tun_inbound],
         "outbounds": [
             proxy,
             {
@@ -1016,12 +1173,7 @@ fn build_singbox_tun_json(
                 "tag": "direct"
             }
         ],
-        "route": {
-            "auto_detect_interface": true,
-            "default_domain_resolver": "local",
-            "rules": rules,
-            "final": final_outbound
-        }
+        "route": route_obj
     });
 
     serde_json::to_string_pretty(&config).map_err(|e| format!("Ошибка сериализации конфига: {e}"))
@@ -1034,7 +1186,12 @@ mod tests {
     const ID: &str = "00000000-0000-0000-0000-000000000000";
 
     fn split_with_mode(mode: SplitTunnelMode, apps: Vec<AppRule>) -> SplitTunnelConfig {
-        SplitTunnelConfig { enabled: !apps.is_empty(), mode, apps }
+        SplitTunnelConfig {
+            enabled: !apps.is_empty(),
+            mode,
+            apps,
+            bypass_ru: false,
+        }
     }
 
     fn split(apps: Vec<AppRule>) -> SplitTunnelConfig {
@@ -1053,7 +1210,13 @@ mod tests {
             let n = json.as_bytes().iter().map(|b| *b as u64).sum::<u64>();
             let file = std::env::temp_dir().join(format!("clonet-{n}-{}.json", json.len()));
             std::fs::write(&file, json).unwrap();
-            let out = std::process::Command::new(exe).args(["check", "-c"]).arg(&file).output().unwrap();
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["check", "-c"]).arg(&file);
+            if let Some(parent) = std::path::Path::new(&exe).parent() {
+                cmd.current_dir(parent);
+            }
+            let out = cmd.output().unwrap();
+            let _ = std::fs::remove_file(&file);
             assert!(out.status.success(), "{}\n{json}", String::from_utf8_lossy(&out.stderr));
         }
     }
@@ -1092,7 +1255,7 @@ mod tests {
         ];
         let json = vless_uri_to_singbox_tun_json(&format!("vless://{ID}@a.com:443"), &split(apps.clone())).unwrap();
         verify(&json);
-        verify(&socks5_to_singbox_tun_json("127.0.0.1", 47895, &split(apps)).unwrap());
+        verify(&socks5_to_singbox_tun_json("127.0.0.1", 47895, &split(apps), &[]).unwrap());
         assert_eq!(
             path_rule(r"C:\A (1)\app-1.2.3\D.exe"),
             r"(?i)^C:\\A \(1\)\\app-[0-9.]+\\D\.exe$"
@@ -1174,5 +1337,64 @@ mod tests {
         );
         assert!(tr_tcp.is_none());
         assert!(err_tcp.is_none());
+    }
+
+    #[test]
+    fn bypass_ru_rules_and_dns_pass_guard_and_singbox() {
+        let ru_only = SplitTunnelConfig {
+            bypass_ru: true,
+            ..SplitTunnelConfig::default()
+        };
+        assert!(ru_only.needs_router());
+        let json = vless_uri_to_singbox_tun_json(&format!("vless://{ID}@a.com:443?security=tls"), &ru_only).unwrap();
+        verify(&json);
+        let cfg: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(cfg["route"]["rule_set"].as_array().unwrap().len(), 4);
+        assert_eq!(cfg["dns"]["rules"][0]["server"], "direct-dns");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "direct-dns");
+        assert_eq!(cfg["dns"]["rules"][0]["rule_set"].as_array().unwrap().len(), 3);
+        assert!(cfg["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r.get("rule_set").is_some() && r["outbound"] == "direct"));
+
+        // Combined with OnlyProxy: RU direct rule must appear BEFORE process_path_regex rule
+        let combo_only = SplitTunnelConfig {
+            enabled: true,
+            mode: SplitTunnelMode::OnlyProxy,
+            apps: vec![app("chrome.exe", "", AppMatchMode::Name)],
+            bypass_ru: true,
+        };
+        let combo_json = vless_uri_to_singbox_tun_json(&format!("vless://{ID}@a.com:443?security=tls"), &combo_only).unwrap();
+        verify(&combo_json);
+        let combo_cfg: Value = serde_json::from_str(&combo_json).unwrap();
+        let rr = combo_cfg["route"]["rules"].as_array().unwrap();
+        let ru_idx = rr.iter().position(|r| r.get("rule_set").is_some()).unwrap();
+        let proc_idx = rr.iter().position(|r| r.get("process_path_regex").is_some()).unwrap();
+        assert!(ru_idx < proc_idx);
+
+        // Combined with Bypass and AmneziaWG router (with endpoint exclusion + QUIC reject)
+        let combo_bypass = SplitTunnelConfig {
+            enabled: true,
+            mode: SplitTunnelMode::Bypass,
+            apps: vec![app("steam.exe", "", AppMatchMode::Name)],
+            bypass_ru: true,
+        };
+        let awg_cidrs = extract_awg_endpoint_cidrs(
+            "[Interface]\nPrivateKey = A=\n[Peer]\n# Endpoint = 1.2.3.4:1111\nEndpoint = 203.0.113.10:51820\nEndpoint = [2001:db8::1]:51820\n",
+        );
+        assert_eq!(awg_cidrs, vec!["203.0.113.10/32", "2001:db8::1/128"]);
+        let awg_json = socks5_to_singbox_tun_json("127.0.0.1", 47895, &combo_bypass, &awg_cidrs).unwrap();
+        verify(&awg_json);
+        let awg_cfg: Value = serde_json::from_str(&awg_json).unwrap();
+        assert_eq!(
+            awg_cfg["inbounds"][0]["route_exclude_address"],
+            json!(["203.0.113.10/32", "2001:db8::1/128"])
+        );
+        let awg_rules = awg_cfg["route"]["rules"].as_array().unwrap();
+        let ru_pos = awg_rules.iter().position(|r| r.get("rule_set").is_some()).unwrap();
+        let quic_pos = awg_rules.iter().position(|r| r.get("protocol") == Some(&json!("quic"))).unwrap();
+        assert!(ru_pos < quic_pos);
     }
 }

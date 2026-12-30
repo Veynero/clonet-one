@@ -349,6 +349,7 @@ export function HomeView({ c }: { c: Clonet }) {
                   <b>Весь трафик</b> → VPN · кроме{" "}
                   <b>
                     {ruleCount} {ruleWord}
+                    {c.rules.bypass_ru ? " и RU" : ""}
                   </b>
                 </>
               ) : (
@@ -356,9 +357,13 @@ export function HomeView({ c }: { c: Clonet }) {
                   <b>
                     {ruleCount} {ruleWord}
                   </b>{" "}
-                  → VPN · остальное напрямую
+                  → VPN · {c.rules.bypass_ru ? "RU и остальное напрямую" : "остальное напрямую"}
                 </>
               )
+            ) : c.rules.bypass_ru ? (
+              <>
+                <b>Весь трафик</b> → VPN · <b>RU-сайты напрямую</b>
+              </>
             ) : (
               <>
                 <b>Весь трафик</b> → VPN · настроить правила

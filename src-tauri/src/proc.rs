@@ -23,7 +23,8 @@ unsafe extern "system" fn ignore_console_ctrl(_ctrl_type: u32) -> i32 {
 pub fn send_ctrl_break(pid: u32) -> bool {
     use windows_sys::Win32::System::Console::{
         AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
-        ATTACH_PARENT_PROCESS, CTRL_BREAK_EVENT,
+        SetStdHandle, ATTACH_PARENT_PROCESS, CTRL_BREAK_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
     };
 
     let _guard = CONSOLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -49,6 +50,12 @@ pub fn send_ctrl_break(pid: u32) -> bool {
         let _ = SetConsoleCtrlHandler(Some(ignore_console_ctrl), 0);
         if detached_prev {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        } else {
+            // Headless service (Session 0): clear stale console std handles so
+            // subsequent Command::spawn calls do not fail with ERROR_INVALID_HANDLE (os error 6).
+            let _ = SetStdHandle(STD_INPUT_HANDLE, 0);
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, 0);
+            let _ = SetStdHandle(STD_ERROR_HANDLE, 0);
         }
         sent
     }

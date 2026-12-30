@@ -217,9 +217,13 @@ export function RulesView({ c }: { c: Clonet }) {
       <header className="page-head">
         <h1>Правила</h1>
         <p>
-          {c.rules.mode === "bypass"
-            ? "Весь трафик идёт через VPN, кроме выбранных приложений."
-            : "Выберите приложения, которые идут через VPN. Всё остальное — напрямую."}
+          {c.rules.enabled && c.rules.apps.length > 0
+            ? c.rules.mode === "bypass"
+              ? `Весь трафик идёт через VPN, кроме выбранных приложений${c.rules.bypass_ru ? " и RU-сайтов" : ""}.`
+              : `Выберите приложения, которые идут через VPN.${c.rules.bypass_ru ? " RU-сайты и всё остальное — напрямую." : " Всё остальное — напрямую."}`
+            : c.rules.bypass_ru
+              ? "RU-сайты, банки и российские IP идут напрямую; остальной трафик — через VPN."
+              : "Настройте исключения для российских сайтов и отдельных приложений."}
         </p>
       </header>
 
@@ -239,6 +243,24 @@ export function RulesView({ c }: { c: Clonet }) {
       )}
 
       <div className={`rules-stack${locked ? " locked" : ""}`}>
+        <section className="card list-card">
+          <div className="row-item">
+            <div className="row-copy">
+              <h2>RU-сайты и банки напрямую</h2>
+              <p>
+                Домены .ru / .рф, российские банки, Госуслуги и RU-IP идут в обход VPN (базы
+                sing-geosite и sing-geoip).
+              </p>
+            </div>
+            <Toggle
+              label="RU-сайты и банки напрямую"
+              checked={c.rules.bypass_ru}
+              onChange={c.setBypassRu}
+              disabled={locked}
+            />
+          </div>
+        </section>
+
         <section className="card list-card">
           <div className="row-item">
             <div className="row-copy">

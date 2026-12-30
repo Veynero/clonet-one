@@ -2,10 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, ExternalLink, FileText, LogOut, RefreshCw } from "lucide-react";
 import type { Clonet, JournalLine } from "../hooks/useClonet";
 import { Dialog, Segmented, Toggle } from "../components/ui";
-import { checkUpdate, openExternal, quitApp, REPO_URL, SUPPORT_URL } from "../api";
+import {
+  checkUpdate,
+  getAutostart,
+  openExternal,
+  quitApp,
+  REPO_URL,
+  setAutostart,
+  SUPPORT_URL,
+} from "../api";
+import type { AutostartState } from "../types";
 import { formatClock, type LogLevel } from "../lib/format";
 
-export const APP_VERSION = "0.4.5";
+export const APP_VERSION = "0.5.0";
 
 type Level = "all" | "warn" | "error";
 
@@ -98,6 +107,38 @@ function Journal({ c, onClose }: { c: Clonet; onClose: () => void }) {
 export function SettingsView({ c }: { c: Clonet }) {
   const [journalOpen, setJournalOpen] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [autostart, setAutostartState] = useState<AutostartState>({
+    enabled: false,
+    minimized: true,
+  });
+  const [autostartBusy, setAutostartBusy] = useState(false);
+
+  useEffect(() => {
+    let gone = false;
+    void getAutostart()
+      .then((s) => {
+        if (!gone) setAutostartState(s);
+      })
+      .catch(() => {
+        // ignore on boot
+      });
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  async function applyAutostart(enabled: boolean, minimized: boolean) {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    try {
+      const next = await setAutostart(enabled, minimized);
+      setAutostartState(next);
+    } catch (err) {
+      c.pushToast("error", String(err));
+    } finally {
+      setAutostartBusy(false);
+    }
+  }
 
   async function onCheckUpdates() {
     if (checking) return;
@@ -123,6 +164,30 @@ export function SettingsView({ c }: { c: Clonet }) {
       </header>
 
       <section className="card list-card">
+        <div className="row-item">
+          <div className="row-copy">
+            <h2>Запускать с Windows</h2>
+          </div>
+          <Toggle
+            checked={autostart.enabled}
+            onChange={(next) => void applyAutostart(next, next ? autostart.minimized : true)}
+            disabled={autostartBusy}
+            label="Запускать с Windows"
+          />
+        </div>
+        {autostart.enabled && (
+          <div className="row-item">
+            <div className="row-copy">
+              <h2>Сворачивать в трей при запуске</h2>
+            </div>
+            <Toggle
+              checked={autostart.minimized}
+              onChange={(next) => void applyAutostart(true, next)}
+              disabled={autostartBusy}
+              label="Сворачивать в трей при запуске"
+            />
+          </div>
+        )}
         <div className="row-item">
           <div className="row-copy">
             <h2>Падающий снег</h2>

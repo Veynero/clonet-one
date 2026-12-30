@@ -233,13 +233,16 @@ impl DaemonState {
                 if awg.exists() {
                     let mut cmd = Command::new(&awg);
                     cmd.args(["/uninstalltunnelservice", AWG_TUNNEL_NAME])
+                        .stdin(Stdio::null())
                         .creation_flags(CREATE_NO_WINDOW);
                     let _ = cmd.status();
                 }
                 if !wait_service_gone(&svc_name, 30) {
                     for action in ["stop", "delete"] {
                         let mut cmd = Command::new("sc");
-                        cmd.args([action, &svc_name]).creation_flags(CREATE_NO_WINDOW);
+                        cmd.args([action, &svc_name])
+                            .stdin(Stdio::null())
+                            .creation_flags(CREATE_NO_WINDOW);
                         let _ = cmd.status();
                     }
                     wait_service_gone(&svc_name, 30);
@@ -293,7 +296,8 @@ impl DaemonState {
         let mut cmd = Command::new(&singbox);
         cmd.args(["run", "--disable-color", "-c"])
             .arg(&cfg_path)
-            .current_dir(&self.cores_dir);
+            .current_dir(&self.cores_dir)
+            .stdin(Stdio::null());
         #[cfg(target_os = "windows")]
         cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
@@ -351,7 +355,8 @@ impl DaemonState {
         let mut cmd = Command::new(&awg);
         cmd.args(["/installtunnelservice"])
             .arg(&cfg_path)
-            .current_dir(&self.cores_dir);
+            .current_dir(&self.cores_dir)
+            .stdin(Stdio::null());
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -444,7 +449,8 @@ impl DaemonState {
         wp_cmd
             .args(["-c"])
             .arg(&wp_cfg_path)
-            .current_dir(&self.cores_dir);
+            .current_dir(&self.cores_dir)
+            .stdin(Stdio::null());
         #[cfg(target_os = "windows")]
         wp_cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
@@ -506,7 +512,8 @@ impl DaemonState {
         sb_cmd
             .args(["run", "--disable-color", "-c"])
             .arg(&sb_cfg_path)
-            .current_dir(&self.cores_dir);
+            .current_dir(&self.cores_dir)
+            .stdin(Stdio::null());
         #[cfg(target_os = "windows")]
         sb_cmd.creation_flags(proc::CREATE_NO_WINDOW_GROUP);
 
@@ -572,7 +579,10 @@ fn detect_runtime_dir() -> PathBuf {
 #[cfg(target_os = "windows")]
 fn icacls(dir: &Path, args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new("icacls");
-    cmd.arg(dir).args(args).creation_flags(CREATE_NO_WINDOW);
+    cmd.arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
     let output = cmd
         .output()
         .map_err(|e| format!("Не удалось запустить icacls для защиты конфигов: {e}"))?;
@@ -651,6 +661,7 @@ fn read_tail_error(core: &str, err_log: &Path, out_log: &Path, fallback: &str) -
 fn flush_dns_cache() {
     let mut cmd = Command::new("ipconfig");
     cmd.arg("/flushdns")
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
@@ -664,6 +675,7 @@ fn flush_dns_cache() {}
 fn is_windows_service_running(service_name: &str) -> bool {
     let mut cmd = Command::new("sc");
     cmd.args(["query", service_name])
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
     if let Ok(output) = cmd.output() {
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -681,6 +693,7 @@ fn is_windows_service_running(_service_name: &str) -> bool {
 fn is_windows_service_exists(service_name: &str) -> bool {
     let mut cmd = Command::new("sc");
     cmd.args(["query", service_name])
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
     if let Ok(output) = cmd.output() {
         return output.status.success();

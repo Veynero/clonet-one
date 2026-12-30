@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AutostartState,
   DiscoveredApp,
   LogLine,
   TrafficSample,
@@ -264,7 +265,20 @@ export async function checkUpdate(): Promise<UpdateInfo | null> {
   return invoke<UpdateInfo | null>("check_update");
 }
 
-export async function downloadUpdate(url: string, sha256: string | null): Promise<string> {
+export async function getAutostart(): Promise<AutostartState> {
+  if (!isTauri()) return { enabled: false, minimized: true };
+  return invoke<AutostartState>("get_autostart");
+}
+
+export async function setAutostart(
+  enabled: boolean,
+  minimized: boolean
+): Promise<AutostartState> {
+  if (!isTauri()) return { enabled, minimized };
+  return invoke<AutostartState>("set_autostart", { enabled, minimized });
+}
+
+export async function downloadUpdate(url: string, sha256: string): Promise<string> {
   return invoke<string>("download_update", { url, sha256 });
 }
 

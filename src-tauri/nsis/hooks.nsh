@@ -1,4 +1,7 @@
-﻿; Останавливаем службу и ждём: `net stop` возвращается, только когда она завершилась
+﻿!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+
+; Останавливаем службу и ждём: `net stop` возвращается, только когда она завершилась
 ; и сама сняла туннель. Затем добиваем ТОЛЬКО ядра из папки установки — sing-box.exe
 ; других VPN-клиентов не трогаем.
 !macro CLONET_STOP_ALL
@@ -53,6 +56,7 @@
   Pop $0
   nsExec::ExecToLog 'sc delete ClonetVpnService'
   Pop $0
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Clonet One"
   ; Конфиги с ключами и журналы службы не должны оставаться после удаления.
   ReadEnvStr $0 PROGRAMDATA
   ${If} $0 != ""

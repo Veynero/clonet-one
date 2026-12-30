@@ -1,4 +1,5 @@
 mod apps;
+mod autostart;
 mod awg;
 mod guard;
 mod hwid;
@@ -360,13 +361,23 @@ async fn check_update(app: AppHandle) -> Result<Option<updater::UpdateInfo>, Str
     updater::check_update(&ver).await
 }
 
+#[tauri::command(async)]
+fn get_autostart() -> autostart::AutostartState {
+    autostart::get()
+}
+
+#[tauri::command(async)]
+fn set_autostart(enabled: bool, minimized: bool) -> Result<autostart::AutostartState, String> {
+    autostart::set(enabled, minimized)
+}
+
 #[tauri::command]
 async fn download_update(
     app: AppHandle,
     url: String,
-    sha256: Option<String>,
+    sha256: String,
 ) -> Result<String, String> {
-    updater::download_update(&app, &url, sha256.as_deref()).await
+    updater::download_update(&app, &url, &sha256).await
 }
 
 #[tauri::command]
@@ -459,6 +470,15 @@ pub fn run() {
                 disconnect_item,
             });
 
+            // Окно создаётся скрытым (`visible: false`), чтобы при автозапуске
+            // с `--minimized` оно вообще не мелькало на экране.
+            let start_minimized = std::env::args().any(|a| a == "--minimized");
+            if start_minimized {
+                hide_main_window(app.handle());
+            } else {
+                show_main_window(app.handle());
+            }
+
             // Подхватываем туннель, переживший перезапуск приложения, и следим,
             // чтобы окно не показывало «Защищено», когда ядро уже упало.
             let handle = app.handle().clone();
@@ -504,6 +524,8 @@ pub fn run() {
             read_logs,
             quit_app,
             open_external_url,
+            get_autostart,
+            set_autostart,
             check_update,
             download_update,
             install_update

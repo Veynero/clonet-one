@@ -68,6 +68,7 @@ export interface SplitTunnelConfig {
   enabled: boolean;
   mode: SplitTunnelMode;
   apps: AppRule[];
+  bypass_ru: boolean;
 }
 
 export interface DiscoveredApp {
@@ -102,7 +103,12 @@ export interface UpdateInfo {
   version: string;
   url: string;
   size: number;
-  sha256: string | null;
+  sha256: string;
+}
+
+export interface AutostartState {
+  enabled: boolean;
+  minimized: boolean;
 }
 
 export interface UpdateProgress {

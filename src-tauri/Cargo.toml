@@ -1,6 +1,6 @@
 [package]
 name = "clonet-vpn"
-version = "0.4.5"
+version = "0.5.0"
 description = "Clonet One desktop client"
 edition = "2021"
 license = "GPL-3.0-only"

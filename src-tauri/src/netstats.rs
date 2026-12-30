@@ -40,6 +40,9 @@ pub fn read_vpn_traffic() -> TrafficSample {
         let count = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
         for row in rows {
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x02) != 0 {
+                continue;
+            }
             let len = row.Alias.iter().position(|&c| c == 0).unwrap_or(row.Alias.len());
             let alias = String::from_utf16_lossy(&row.Alias[..len]).to_lowercase();
             if is_clonet_adapter(&alias) {
@@ -67,7 +70,12 @@ fn is_foreign_vpn_adapter(alias: &str, description: &str) -> bool {
     }
     if a.contains("filter")
         || d.contains("filter")
+        || a.contains("qos")
         || d.contains("qos")
+        || a.contains("npcap")
+        || d.contains("npcap")
+        || a.contains("packet driver")
+        || d.contains("packet driver")
         || d.contains("lightweight")
         || d.contains("mux")
     {
@@ -98,6 +106,9 @@ pub fn active_foreign_vpn_adapter() -> Option<String> {
         let count = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
         for row in rows {
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x02) != 0 {
+                continue;
+            }
             if row.OperStatus != IfOperStatusUp {
                 continue;
             }
@@ -148,6 +159,14 @@ mod tests {
         assert!(!is_foreign_vpn_adapter(
             "tun_incy-WFP Native MAC Layer LightWeight Filter-0000",
             "Wintun Tunnel"
+        ));
+        assert!(!is_foreign_vpn_adapter(
+            "tun_incy-Npcap Packet Driver (NPCAP)-0000",
+            "Wintun Tunnel"
+        ));
+        assert!(!is_foreign_vpn_adapter(
+            "tun_incy-Npcap Packet Driver (NPCAP)-0000",
+            "Npcap Packet Driver (NPCAP)"
         ));
         assert!(!is_foreign_vpn_adapter(
             "vEthernet (WSL (Hyper-V firewall))",

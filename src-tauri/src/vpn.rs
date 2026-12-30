@@ -161,14 +161,16 @@ impl Plan {
             }
             ProtocolType::Amneziawg => {
                 let conf = singbox_config::strip_scripts(&crate::awg::to_conf(&server.raw)?);
-                if split.enabled && !split.apps.is_empty() {
+                if split.needs_router() {
                     let addr = format!("127.0.0.1:{AWG_SOCKS_PORT}");
+                    let exclude_cidrs = singbox_config::extract_awg_endpoint_cidrs(&conf);
                     Ok(Plan::AwgRouter {
                         wireproxy: singbox_config::prepare_awg_wireproxy_conf(&conf, &addr),
                         cfg: singbox_config::socks5_to_singbox_tun_json(
                             "127.0.0.1",
                             AWG_SOCKS_PORT,
                             split,
+                            &exclude_cidrs,
                         )?,
                     })
                 } else {
@@ -189,15 +191,17 @@ impl Plan {
     }
 
     fn note(&self, split: &singbox_config::SplitTunnelConfig) -> String {
+        let ru = if split.bypass_ru { " · RU напрямую" } else { "" };
         match self {
-            Plan::Vless { .. } if split.enabled && !split.apps.is_empty() => {
-                format!("TUN активен · правил: {}", split.apps.len())
+            Plan::Vless { .. } if split.has_app_rules() => {
+                format!("TUN активен · правил: {}{ru}", split.apps.len())
             }
-            Plan::Vless { .. } => "TUN-туннель активен".to_string(),
+            Plan::Vless { .. } => format!("TUN-туннель активен{ru}"),
             Plan::AwgKernel { .. } => "Туннель активен · AmneziaWG".to_string(),
-            Plan::AwgRouter { .. } => {
-                format!("TUN-роутер AmneziaWG · правил: {}", split.apps.len())
+            Plan::AwgRouter { .. } if split.has_app_rules() => {
+                format!("TUN-роутер AmneziaWG · правил: {}{ru}", split.apps.len())
             }
+            Plan::AwgRouter { .. } => format!("TUN-роутер AmneziaWG{ru}"),
         }
     }
 }
@@ -257,6 +261,18 @@ impl VpnManager {
         }
 
         let cores = self.cores(app_data_dir);
+        if split_tunnel.bypass_ru {
+            for rs in guard::ALLOWED_RULE_SET_FILES {
+                if !cores.join(rs).exists() {
+                    let msg = format!(
+                        "Не найдена база RU-правил {rs} (положите её в {})",
+                        cores.display()
+                    );
+                    self.set_status(VpnStatus::error(msg.clone()));
+                    return Err(msg);
+                }
+            }
+        }
         let result = if service_is_running() {
             Self::start_in_service(&plan).map(|_| Runner::Service)
         } else {
@@ -475,6 +491,7 @@ impl VpnManager {
         let stop_flag = dir.join(stop_flag_name(kind));
         let _ = fs::remove_file(&stop_flag);
         let singbox = ps_escape(&cores.join("sing-box.exe"));
+        let cores_dir = ps_escape(cores);
         let stop = ps_escape(&stop_flag);
 
         let (script, err_log, out_log, core_name) = match plan {
@@ -484,7 +501,7 @@ impl VpnManager {
                 let err = write("singbox-err.log", "")?;
                 let body = format!(
                     r#"$ErrorActionPreference = 'SilentlyContinue'
-$sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c "{cfg}"' -WindowStyle Hidden -RedirectStandardOutput '{out}' -RedirectStandardError '{err}' -PassThru
+$sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c "{cfg}"' -WorkingDirectory '{cores_dir}' -WindowStyle Hidden -RedirectStandardOutput '{out}' -RedirectStandardError '{err}' -PassThru
 while ($sb -and -not $sb.HasExited -and -not (Test-Path -LiteralPath '{stop}')) {{ Start-Sleep -Milliseconds 250 }}
 if ($sb -and -not $sb.HasExited) {{ Stop-Process -Id $sb.Id -Force }}
 ipconfig /flushdns | Out-Null
@@ -508,7 +525,7 @@ Remove-Item -LiteralPath '{stop}','{cfg}' -Force
                     r#"$ErrorActionPreference = 'SilentlyContinue'
 $wp = Start-Process -FilePath '{wp}' -ArgumentList '-c "{wp_cfg}"' -WindowStyle Hidden -RedirectStandardOutput '{wp_out}' -RedirectStandardError '{wp_err}' -PassThru
 Start-Sleep -Milliseconds 700
-$sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c "{cfg}"' -WindowStyle Hidden -RedirectStandardOutput '{out}' -RedirectStandardError '{err}' -PassThru
+$sb = Start-Process -FilePath '{singbox}' -ArgumentList 'run --disable-color -c "{cfg}"' -WorkingDirectory '{cores_dir}' -WindowStyle Hidden -RedirectStandardOutput '{out}' -RedirectStandardError '{err}' -PassThru
 while ($sb -and -not $sb.HasExited -and $wp -and -not $wp.HasExited -and -not (Test-Path -LiteralPath '{stop}')) {{ Start-Sleep -Milliseconds 250 }}
 if ($sb -and -not $sb.HasExited) {{ Stop-Process -Id $sb.Id -Force }}
 if ($wp -and -not $wp.HasExited) {{ Stop-Process -Id $wp.Id -Force }}

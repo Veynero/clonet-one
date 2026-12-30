@@ -16,7 +16,7 @@ pub struct UpdateInfo {
     pub version: String,
     pub url: String,
     pub size: u64,
-    pub sha256: Option<String>,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +44,8 @@ struct GhAsset {
     name: String,
     browser_download_url: String,
     size: u64,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
@@ -65,6 +67,20 @@ fn is_newer(remote: &str, current: &str) -> bool {
     match (parse_semver(remote), parse_semver(current)) {
         (Some(r), Some(c)) => r > c,
         _ => false,
+    }
+}
+
+fn normalize_sha256(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_uppercase())
+    } else {
+        None
     }
 }
 
@@ -158,22 +174,33 @@ pub async fn check_update(current_version: &str) -> Result<Option<UpdateInfo>, S
         .trim_start_matches(['v', 'V'])
         .to_string();
 
+    let sha256 = extract_sha256(&release.body)
+        .or_else(|| asset.digest.as_deref().and_then(normalize_sha256))
+        .ok_or_else(|| {
+            "В релизе отсутствует контрольная сумма SHA-256 — обновление заблокировано ради безопасности"
+                .to_string()
+        })?;
+
     Ok(Some(UpdateInfo {
         version,
         url: asset.browser_download_url.clone(),
         size: asset.size,
-        sha256: extract_sha256(&release.body),
+        sha256,
     }))
 }
 
 pub async fn download_update(
     app: &AppHandle,
     url: &str,
-    expected_sha256: Option<&str>,
+    expected_sha256: &str,
 ) -> Result<String, String> {
     if !is_allowed_download_url(url) {
         return Err("Недопустимый источник загрузки обновления".to_string());
     }
+    let expected = normalize_sha256(expected_sha256).ok_or_else(|| {
+        "Отсутствует корректная контрольная сумма SHA-256 — загрузка отменена ради безопасности"
+            .to_string()
+    })?;
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
@@ -253,14 +280,12 @@ pub async fn download_update(
         .map(|b| format!("{:02X}", b))
         .collect();
 
-    if let Some(expected) = expected_sha256.map(|s| s.trim().to_ascii_uppercase()) {
-        if !expected.is_empty() && actual_sha != expected {
-            let _ = fs::remove_file(&part);
-            return Err(
-                "Контрольная сумма SHA-256 не совпала — загрузка отменена ради безопасности"
-                    .to_string(),
-            );
-        }
+    if actual_sha != expected {
+        let _ = fs::remove_file(&part);
+        return Err(
+            "Контрольная сумма SHA-256 не совпала — загрузка отменена ради безопасности"
+                .to_string(),
+        );
     }
 
     let _ = fs::remove_file(&target);
@@ -368,5 +393,31 @@ mod tests {
         ));
         assert!(!is_allowed_download_url("http://github.com/x.exe"));
         assert!(!is_allowed_download_url("https://evil.example/Clonet-One-setup.exe"));
+    }
+
+    #[test]
+    fn mandatory_sha256_validation() {
+        let valid = "e8e180ca15fd97649cebb006f2fc512eaea7e628e54591e99de06ade311e5f8f";
+        assert_eq!(
+            normalize_sha256(valid).as_deref(),
+            Some("E8E180CA15FD97649CEBB006F2FC512EAEA7E628E54591E99DE06ADE311E5F8F")
+        );
+        assert!(normalize_sha256("").is_none());
+        assert!(normalize_sha256("deadbeef").is_none());
+        assert!(normalize_sha256(&"g".repeat(64)).is_none());
+    }
+
+    #[test]
+    fn asset_digest_parsing() {
+        let digest = "sha256:e8e180ca15fd97649cebb006f2fc512eaea7e628e54591e99de06ade311e5f8f";
+        assert_eq!(
+            normalize_sha256(digest).as_deref(),
+            Some("E8E180CA15FD97649CEBB006F2FC512EAEA7E628E54591E99DE06ADE311E5F8F")
+        );
+        assert_eq!(
+            normalize_sha256("SHA256:08D9BBF7951559CD9FB776BAB26C0028DBCB4477F3A14127797731F87553802D").as_deref(),
+            Some("08D9BBF7951559CD9FB776BAB26C0028DBCB4477F3A14127797731F87553802D")
+        );
+        assert!(normalize_sha256("md5:08d9bbf7").is_none());
     }
 }
