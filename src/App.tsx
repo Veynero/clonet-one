@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Layers,
   Minus,
@@ -46,6 +47,25 @@ export function WindowControls() {
 
 export default function App() {
   const c = useClonet();
+  const [minSplashDone, setMinSplashDone] = useState(false);
+  const [splashPhase, setSplashPhase] = useState<"hold" | "exiting" | "done">("hold");
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setMinSplashDone(true), 2200);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    if (!c.booting && minSplashDone && splashPhase === "hold") {
+      setSplashPhase("exiting");
+    }
+  }, [c.booting, minSplashDone, splashPhase]);
+
+  useEffect(() => {
+    if (splashPhase !== "exiting") return;
+    const id = window.setTimeout(() => setSplashPhase("done"), 750);
+    return () => window.clearTimeout(id);
+  }, [splashPhase]);
 
   if (c.booting) {
     return (
@@ -57,6 +77,12 @@ export default function App() {
 
   const isEmpty = c.allServers.length === 0;
   const fullStart = isEmpty && c.tab === "home";
+  const splashClass =
+    splashPhase === "hold"
+      ? " is-boot-hidden"
+      : splashPhase === "exiting"
+        ? " is-entering"
+        : "";
 
   const stateLabel =
     c.vpn.state === "connected"
@@ -70,7 +96,9 @@ export default function App() {
             : "Отключено";
 
   return (
-    <div className={`shell${fullStart ? " is-empty" : ""}${c.isConnected ? " is-connected" : ""}`}>
+    <div
+      className={`shell${fullStart ? " is-empty" : ""}${c.isConnected ? " is-connected" : ""}${splashClass}`}
+    >
       <FlagSky
         name={c.selectedServer?.name ?? ""}
         visible={!fullStart && c.tab === "home"}
@@ -142,6 +170,15 @@ export default function App() {
           </button>
         ))}
       </div>
+
+      {splashPhase !== "done" && (
+        <div
+          className={`boot boot-overlay${splashPhase === "exiting" ? " is-exiting" : ""}`}
+          aria-label="Загрузка"
+        >
+          <ClonetMark size={36} />
+        </div>
+      )}
     </div>
   );
 }

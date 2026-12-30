@@ -36,7 +36,7 @@ Free, open-source Windows VPN client built on **Tauri 2 + Rust + React/TypeScrip
 
 Скачайте `Clonet-One-setup.exe` со страницы [Releases](https://github.com/Veynero/clonet-one/releases) и запустите установщик. Он автоматически установит приложение и фоновую службу `Clonet One Service`.
 
-- Latest `v0.4.4` SHA-256: `4858D0A18B8EF603527674642AB04E404706E12C5FAC1F09740B1E83EE416021`
+- Latest `v0.4.5` SHA-256: `E8E180CA15FD97649CEBB006F2FC512EAEA7E628E54591E99DE06ADE311E5F8F`
 - Подробный список изменений: [CHANGELOG.md](CHANGELOG.md)
 
 ## Архитектура / Architecture
