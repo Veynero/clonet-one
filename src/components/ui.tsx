@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { ProtocolType } from "../types";
-import { protocolLabel } from "../lib/format";
+import { protocolLabel, transportLabel } from "../lib/format";
 
 /** The Clonet mark. Uses `currentColor`, so it follows any state colour. */
 export function ClonetMark({ size = 24, className }: { size?: number; className?: string }) {
@@ -31,8 +31,22 @@ export function Wordmark() {
   );
 }
 
-export function ProtocolBadge({ protocol }: { protocol: ProtocolType }) {
-  return <span className={`badge proto-${protocol}`}>{protocolLabel(protocol)}</span>;
+export function ProtocolBadge({
+  protocol,
+  transport,
+  unsupported,
+}: {
+  protocol: ProtocolType;
+  transport?: string | null;
+  unsupported?: boolean;
+}) {
+  const tLabel = transportLabel(transport);
+  return (
+    <span className={`badge proto-${protocol}${unsupported ? " is-unsupported" : ""}`}>
+      {protocolLabel(protocol)}
+      {tLabel ? ` · ${tLabel}` : ""}
+    </span>
+  );
 }
 
 export function Toggle({

@@ -28,6 +28,25 @@ fn list<'a>(v: &'a Value, place: &str) -> Result<&'a Vec<Value>, String> {
         .ok_or_else(|| format!("Конфиг отклонён службой: {place} не список"))
 }
 
+fn check_tls(tls: &Value) -> Result<(), String> {
+    only_keys(
+        tls,
+        &["enabled", "server_name", "insecure", "alpn", "utls", "reality"],
+        "tls",
+    )
+}
+
+fn check_transport(t: &Value) -> Result<(), String> {
+    only_keys(
+        t,
+        &[
+            "type", "path", "host", "headers", "service_name", "max_early_data",
+            "early_data_header_name",
+        ],
+        "transport",
+    )
+}
+
 pub fn check_singbox(config_json: &str) -> Result<(), String> {
     if config_json.len() > MAX_LEN {
         return Err("Конфиг отклонён службой: слишком большой".to_string());
@@ -74,21 +93,70 @@ pub fn check_singbox(config_json: &str) -> Result<(), String> {
                     "outbounds",
                 )?;
                 if let Some(tls) = o.get("tls") {
-                    only_keys(
-                        tls,
-                        &["enabled", "server_name", "insecure", "alpn", "utls", "reality"],
-                        "tls",
-                    )?;
+                    check_tls(tls)?;
                 }
                 if let Some(t) = o.get("transport") {
-                    only_keys(
-                        t,
-                        &[
-                            "type", "path", "host", "headers", "service_name", "max_early_data",
-                            "early_data_header_name",
-                        ],
-                        "transport",
-                    )?;
+                    check_transport(t)?;
+                }
+            }
+            Some("trojan") => {
+                only_keys(
+                    o,
+                    &["type", "tag", "server", "server_port", "password", "tls", "transport"],
+                    "outbounds",
+                )?;
+                if let Some(tls) = o.get("tls") {
+                    check_tls(tls)?;
+                }
+                if let Some(t) = o.get("transport") {
+                    check_transport(t)?;
+                }
+            }
+            Some("shadowsocks") => only_keys(
+                o,
+                &["type", "tag", "server", "server_port", "method", "password"],
+                "outbounds",
+            )?,
+            Some("vmess") => {
+                only_keys(
+                    o,
+                    &[
+                        "type", "tag", "server", "server_port", "uuid", "security", "alter_id",
+                        "tls", "transport",
+                    ],
+                    "outbounds",
+                )?;
+                if let Some(tls) = o.get("tls") {
+                    check_tls(tls)?;
+                }
+                if let Some(t) = o.get("transport") {
+                    check_transport(t)?;
+                }
+            }
+            Some("hysteria2") => {
+                only_keys(
+                    o,
+                    &["type", "tag", "server", "server_port", "password", "obfs", "tls"],
+                    "outbounds",
+                )?;
+                if let Some(obfs) = o.get("obfs") {
+                    only_keys(obfs, &["type", "password"], "obfs")?;
+                }
+                if let Some(tls) = o.get("tls") {
+                    check_tls(tls)?;
+                }
+            }
+            Some("tuic") => {
+                only_keys(
+                    o,
+                    &[
+                        "type", "tag", "server", "server_port", "uuid", "password",
+                        "congestion_control", "udp_relay_mode", "tls",
+                    ],
+                    "outbounds",
+                )?;
+                if let Some(tls) = o.get("tls") {
+                    check_tls(tls)?;
                 }
             }
             _ => return Err("Конфиг отклонён службой: неизвестный тип подключения".to_string()),
@@ -167,6 +235,10 @@ mod tests {
         assert!(check_singbox(bad_in).is_err());
         let bad_tls = r#"{"inbounds":[],"outbounds":[{"type":"vless","tls":{"certificate_path":"C:\\x"}}]}"#;
         assert!(check_singbox(bad_tls).is_err());
+        let bad_hy2 = r#"{"inbounds":[],"outbounds":[{"type":"hysteria2","obfs":{"type":"salamander","extra":1}}]}"#;
+        assert!(check_singbox(bad_hy2).is_err());
+        let bad_tr = r#"{"inbounds":[],"outbounds":[{"type":"trojan","tls":{"certificate_path":"C:\\x"}}]}"#;
+        assert!(check_singbox(bad_tr).is_err());
 
         let head = "[Interface]\nPrivateKey = a\n";
         assert!(check_awg(&format!("{head}PostUp = calc\n[Peer]\n"), None).is_err());

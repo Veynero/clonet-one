@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Clipboard, FileUp, Loader2, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
-import type { ServerProfile } from "../types";
+import type { ProtocolType, ServerProfile } from "../types";
 import { Flag } from "../components/Flag";
 import { ClonetMark, ProtocolBadge } from "../components/ui";
 import { formatSpeed, formatTimer, plural, splitServerName } from "../lib/format";
 import { WindowControls } from "../App";
 import { getExternalIp } from "../api";
 
-type Filter = "all" | "vless" | "amneziawg";
+type Filter = "all" | ProtocolType;
 
 function PingValue({ ms, loading }: { ms: number | null | undefined; loading: boolean }) {
   if (loading) return <Loader2 size={13} className="spin muted" />;
@@ -118,7 +118,7 @@ function EmptyStart({ c }: { c: Clonet }) {
 
         <div className="start-body">
           <h1>Вставь любой ключ</h1>
-          <p>VLESS, AmneziaWG, подписка или .conf — формат определится сам.</p>
+          <p>Подписка, VLESS, Trojan, SS, VMess, Hysteria2, AmneziaWG или .conf.</p>
           <div className="start-actions">
             <button
               type="button"
@@ -146,7 +146,7 @@ function EmptyStart({ c }: { c: Clonet }) {
 
         <footer className="start-foot">
           <span />
-          <span>powered by clonet.vpn</span>
+          <span>powered by Veynero</span>
         </footer>
 
         <input ref={fileRef} type="file" accept=".conf,.json,.txt,.vpn" hidden onChange={onFile} />
@@ -182,6 +182,24 @@ export function HomeView({ c }: { c: Clonet }) {
   }, [c.isConnected]);
 
   const servers = c.sub?.servers ?? [];
+  const filterOptions = useMemo(() => {
+    const present = new Set(servers.map((s) => s.protocol));
+    const opts: [Filter, string][] = [["all", "Все"]];
+    const order: [ProtocolType, string][] = [
+      ["vless", "VLESS"],
+      ["amneziawg", "AWG"],
+      ["trojan", "Trojan"],
+      ["shadowsocks", "SS"],
+      ["vmess", "VMess"],
+      ["hysteria2", "Hy2"],
+      ["tuic", "TUIC"],
+    ];
+    for (const [proto, label] of order) {
+      if (present.has(proto)) opts.push([proto, label]);
+    }
+    return opts;
+  }, [servers]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return servers.filter(
@@ -196,6 +214,7 @@ export function HomeView({ c }: { c: Clonet }) {
   }
 
   const s = c.selectedServer;
+  const unsupportedReason = s?.unsupported_reason ?? null;
   const { title, note } = s ? splitServerName(s.name) : { title: "—", note: null };
   const state = c.vpn.state;
   const status =
@@ -211,15 +230,17 @@ export function HomeView({ c }: { c: Clonet }) {
 
   const dl = formatSpeed(c.speed.down);
   const ul = formatSpeed(c.speed.up);
-  const cta = c.needsSwitch
-    ? "Переключиться"
-    : c.isConnected
-      ? "Отключить"
-      : c.isBusy
-        ? state === "disconnecting"
-          ? "Отключаюсь…"
-          : "Подключаюсь…"
-        : "Подключиться";
+  const cta = unsupportedReason
+    ? "Не поддерживается"
+    : c.needsSwitch
+      ? "Переключиться"
+      : c.isConnected
+        ? "Отключить"
+        : c.isBusy
+          ? state === "disconnecting"
+            ? "Отключаюсь…"
+            : "Подключаюсь…"
+          : "Подключиться";
 
   async function toggleIp() {
     if (ipShown) {
@@ -253,15 +274,27 @@ export function HomeView({ c }: { c: Clonet }) {
         <h1 className="hero-country">{title}</h1>
 
         <div className="hero-meta">
-          {s && <ProtocolBadge protocol={s.protocol} />}
+          {s && (
+            <ProtocolBadge
+              protocol={s.protocol}
+              transport={s.transport}
+              unsupported={Boolean(unsupportedReason)}
+            />
+          )}
           <span>{note || c.sub.title || "Clonet One"}</span>
         </div>
 
+        {unsupportedReason && (
+          <div className="hero-unsupported-note" role="note">
+            {unsupportedReason}
+          </div>
+        )}
+
         <button
           type="button"
-          className={`oled-cta${c.isConnected && !c.needsSwitch ? " is-stop" : ""}${c.isBusy ? " is-busy" : ""}`}
+          className={`oled-cta${c.isConnected && !c.needsSwitch && !unsupportedReason ? " is-stop" : ""}${c.isBusy ? " is-busy" : ""}`}
           onClick={() => void c.toggleConnect()}
-          disabled={!s || c.isBusy}
+          disabled={!s || c.isBusy || Boolean(unsupportedReason)}
         >
           {c.isBusy && <span className="cta-spin" aria-hidden="true" />}
           {cta}
@@ -283,12 +316,21 @@ export function HomeView({ c }: { c: Clonet }) {
         >
           <span>
             {c.rulesActive ? (
-              <>
-                <b>
-                  {ruleCount} {ruleWord}
-                </b>{" "}
-                → VPN · остальное напрямую
-              </>
+              c.rules.mode === "bypass" ? (
+                <>
+                  <b>Весь трафик</b> → VPN · кроме{" "}
+                  <b>
+                    {ruleCount} {ruleWord}
+                  </b>
+                </>
+              ) : (
+                <>
+                  <b>
+                    {ruleCount} {ruleWord}
+                  </b>{" "}
+                  → VPN · остальное напрямую
+                </>
+              )
             ) : (
               <>
                 <b>Весь трафик</b> → VPN · настроить правила
@@ -329,13 +371,7 @@ export function HomeView({ c }: { c: Clonet }) {
         <header className="oled-locs-head">
           <h2>Локации</h2>
           <div className="oled-filters">
-            {(
-              [
-                ["all", "Все"],
-                ["vless", "VLESS"],
-                ["amneziawg", "AWG"],
-              ] as const
-            ).map(([val, label]) => (
+            {filterOptions.map(([val, label]) => (
               <button
                 key={val}
                 type="button"
@@ -379,11 +415,13 @@ export function HomeView({ c }: { c: Clonet }) {
             filtered.map((server) => {
               const parts = splitServerName(server.name);
               const selected = c.selectedServer?.id === server.id;
+              const isUnsupported = Boolean(server.unsupported_reason);
               return (
                 <button
                   key={server.id}
                   type="button"
-                  className={`oled-loc-row${selected ? " sel" : ""}`}
+                  className={`oled-loc-row${selected ? " sel" : ""}${isUnsupported ? " is-unsupported" : ""}`}
+                  title={server.unsupported_reason ?? undefined}
                   onClick={() => c.setSelectedId(server.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -394,14 +432,22 @@ export function HomeView({ c }: { c: Clonet }) {
                   <span className="oled-loc-text">
                     <span className="oled-loc-name">{parts.title}</span>
                     <span className="oled-loc-sub">
-                      <ProtocolBadge protocol={server.protocol} />
+                      <ProtocolBadge
+                        protocol={server.protocol}
+                        transport={server.transport}
+                        unsupported={isUnsupported}
+                      />
                       {parts.note && <span>{parts.note}</span>}
                     </span>
                   </span>
-                  <PingValue
-                    ms={c.pingMap[server.id]}
-                    loading={c.pingLoading && c.vpn.active_server_id === server.id}
-                  />
+                  {isUnsupported ? (
+                    <span className="unsupported-tag">Не поддерживается</span>
+                  ) : (
+                    <PingValue
+                      ms={c.pingMap[server.id]}
+                      loading={c.pingLoading && c.vpn.active_server_id === server.id}
+                    />
+                  )}
                 </button>
               );
             })

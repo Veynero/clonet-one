@@ -149,8 +149,13 @@ enum Plan {
 impl Plan {
     fn new(server: &ServerProfile, split: &singbox_config::SplitTunnelConfig) -> Result<Self, String> {
         match server.protocol {
-            ProtocolType::Vless => {
-                let cfg = singbox_config::vless_uri_to_singbox_tun_json(&server.raw, split)?;
+            ProtocolType::Vless
+            | ProtocolType::Trojan
+            | ProtocolType::Shadowsocks
+            | ProtocolType::Vmess
+            | ProtocolType::Hysteria2
+            | ProtocolType::Tuic => {
+                let cfg = singbox_config::uri_to_singbox_tun_json(&server.raw, split)?;
                 guard::check_singbox(&cfg)?;
                 Ok(Plan::Vless { cfg })
             }
@@ -188,7 +193,7 @@ impl Plan {
             Plan::Vless { .. } if split.enabled && !split.apps.is_empty() => {
                 format!("TUN активен · правил: {}", split.apps.len())
             }
-            Plan::Vless { .. } => "TUN-туннель активен · VLESS".to_string(),
+            Plan::Vless { .. } => "TUN-туннель активен".to_string(),
             Plan::AwgKernel { .. } => "Туннель активен · AmneziaWG".to_string(),
             Plan::AwgRouter { .. } => {
                 format!("TUN-роутер AmneziaWG · правил: {}", split.apps.len())

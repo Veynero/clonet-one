@@ -1,4 +1,12 @@
-export type ProtocolType = "vless" | "amneziawg" | "unknown";
+export type ProtocolType =
+  | "vless"
+  | "trojan"
+  | "shadowsocks"
+  | "vmess"
+  | "hysteria2"
+  | "tuic"
+  | "amneziawg"
+  | "unknown";
 
 export interface ServerProfile {
   id: string;
@@ -10,6 +18,10 @@ export interface ServerProfile {
   raw: string;
   /** Добавлен вручную, а не из подписки. */
   manual?: boolean;
+  /** Транспорт (xhttp, ws, grpc, httpupgrade, h2, tcp+http и т.п.). */
+  transport?: string | null;
+  /** Причина, почему ядро sing-box не поддерживает этот узел. */
+  unsupported_reason?: string | null;
 }
 
 export interface SubscriptionInfo {

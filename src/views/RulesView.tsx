@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Loader2, Lock, Plus, RefreshCw, Search, X } from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
-import type { AppRule } from "../types";
-import { Dialog, Toggle } from "../components/ui";
+import type { AppRule, SplitTunnelMode } from "../types";
+import { Dialog, Segmented, Toggle } from "../components/ui";
 import { getAppIcons } from "../api";
 
 const iconCache = new Map<string, string | null>();
@@ -216,7 +216,11 @@ export function RulesView({ c }: { c: Clonet }) {
     <div className="view page">
       <header className="page-head">
         <h1>Правила</h1>
-        <p>Выберите, какие приложения идут через VPN. Всё остальное — напрямую.</p>
+        <p>
+          {c.rules.mode === "bypass"
+            ? "Весь трафик идёт через VPN, кроме выбранных приложений."
+            : "Выберите приложения, которые идут через VPN. Всё остальное — напрямую."}
+        </p>
       </header>
 
       {locked && (
@@ -239,7 +243,7 @@ export function RulesView({ c }: { c: Clonet }) {
           <div className="row-item">
             <div className="row-copy">
               <h2>Раздельное туннелирование</h2>
-              <p>Работает одинаково для VLESS и AmneziaWG.</p>
+              <p>Работает для всех протоколов (VLESS, Trojan, SS, VMess, Hy2, TUIC, AmneziaWG).</p>
             </div>
             <Toggle
               label="Раздельное туннелирование"
@@ -248,12 +252,37 @@ export function RulesView({ c }: { c: Clonet }) {
               disabled={locked}
             />
           </div>
+          <div className="row-item">
+            <div className="row-copy">
+              <h2>Режим маршрутизации</h2>
+              <p>
+                {c.rules.mode === "bypass"
+                  ? "Выбранные приложения идут напрямую в интернет."
+                  : "Через VPN идут только выбранные приложения."}
+              </p>
+            </div>
+            <div className={locked ? "is-disabled" : undefined}>
+              <Segmented<SplitTunnelMode>
+                label="Режим маршрутизации"
+                value={c.rules.mode}
+                onChange={(m) => !locked && c.setRulesMode(m)}
+                options={[
+                  { value: "only_proxy", label: "Только выбранные" },
+                  { value: "bypass", label: "Кроме выбранных" },
+                ]}
+              />
+            </div>
+          </div>
         </section>
 
         <section className="card list-card">
           <header className="card-head">
             <div>
-              <h2>Приложения через VPN</h2>
+              <h2>
+                {c.rules.mode === "bypass"
+                  ? "Приложения напрямую (в обход VPN)"
+                  : "Приложения через VPN"}
+              </h2>
               <p className="muted">
                 {c.rules.apps.length === 0 ? "Список пуст" : `Выбрано: ${c.rules.apps.length}`}
               </p>
@@ -272,7 +301,9 @@ export function RulesView({ c }: { c: Clonet }) {
             <p className="empty">
               {c.rules.enabled
                 ? "Пока ничего не выбрано — через VPN идёт весь трафик."
-                : "Добавьте приложения, которым нужен VPN, и включите переключатель выше."}
+                : c.rules.mode === "bypass"
+                  ? "Добавьте приложения для прямого доступа и включите переключатель выше."
+                  : "Добавьте приложения, которым нужен VPN, и включите переключатель выше."}
             </p>
           ) : (
             <ul className="rule-list">

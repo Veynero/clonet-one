@@ -18,7 +18,31 @@ const LOG_FILES: &[(&str, &str)] = &[
     ("awg", "awg-wireproxy.log"),
     ("awg", "awg-wireproxy-err.log"),
     ("awg", "awg-err.log"),
+    ("sub", "subscription-fetch.log"),
 ];
+
+const MAX_SUB_LOG_BYTES: u64 = 64 * 1024;
+
+/// Appends a safe diagnostic line (no URLs, tokens, keys, or IPs) for subscription fetches.
+pub fn append_sub_log(app_data_dir: &Path, message: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(app_data_dir);
+    let path = app_data_dir.join("subscription-fetch.log");
+    let truncate = std::fs::metadata(&path)
+        .map(|m| m.len() >= MAX_SUB_LOG_BYTES)
+        .unwrap_or(false);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(path) {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        let _ = writeln!(file, "[{ts}] {message}");
+    }
+}
 
 const MAX_LINES_PER_FILE: usize = 120;
 /// Журнал за долгую сессию вырастает до сотен мегабайт — читаем только хвост.

@@ -35,7 +35,19 @@ export function formatClock(ts: number): string {
     .join(":");
 }
 
-const PROTOCOL_WORDS = ["vless", "amneziawg", "awg", "wireguard", "vmess", "trojan"];
+const PROTOCOL_WORDS = [
+  "vless",
+  "trojan",
+  "shadowsocks",
+  "ss",
+  "vmess",
+  "hysteria2",
+  "hy2",
+  "tuic",
+  "amneziawg",
+  "awg",
+  "wireguard",
+];
 
 /** "Финляндия · YT без рекламы" → { title: "Финляндия", note: "YT без рекламы" }. */
 export function splitServerName(name: string): { title: string; note: string | null } {
@@ -54,9 +66,49 @@ export function splitServerName(name: string): { title: string; note: string | n
 }
 
 export function protocolLabel(p: ProtocolType): string {
-  if (p === "amneziawg") return "AmneziaWG";
-  if (p === "vless") return "VLESS";
-  return "Другой";
+  switch (p) {
+    case "amneziawg":
+      return "AmneziaWG";
+    case "vless":
+      return "VLESS";
+    case "trojan":
+      return "Trojan";
+    case "shadowsocks":
+      return "SS";
+    case "vmess":
+      return "VMess";
+    case "hysteria2":
+      return "Hy2";
+    case "tuic":
+      return "TUIC";
+    default:
+      return "Другой";
+  }
+}
+
+export function transportLabel(t?: string | null): string | null {
+  if (!t) return null;
+  switch (t.toLowerCase()) {
+    case "xhttp":
+    case "splithttp":
+      return "xHTTP";
+    case "ws":
+      return "WS";
+    case "grpc":
+      return "gRPC";
+    case "httpupgrade":
+      return "HTTPUp";
+    case "http":
+    case "h2":
+      return "H2";
+    case "kcp":
+    case "mkcp":
+      return "mKCP";
+    case "tcp+http":
+      return "TCP+HTTP";
+    default:
+      return t.toUpperCase();
+  }
 }
 
 export function isWebLink(text: string): boolean {
@@ -81,6 +133,11 @@ export function detectFormatLabel(raw: string): string | null {
   if (low.includes("vless://") && (low.includes("amneziawg://") || low.includes("awg://")))
     return "VLESS + AmneziaWG";
   if (low.includes("vless://")) return "Ключ VLESS";
+  if (low.includes("trojan://")) return "Ключ Trojan";
+  if (low.includes("vmess://")) return "Ключ VMess";
+  if (low.includes("hysteria2://") || low.includes("hy2://")) return "Ключ Hysteria2";
+  if (low.includes("tuic://")) return "Ключ TUIC";
+  if (low.includes("ss://")) return "Ключ Shadowsocks";
   if (/\b(wg|wireguard):\/\//.test(low)) return "Ключ WireGuard";
   if (low.includes("amneziawg://") || low.includes("awg://") || low.includes("vpn://"))
     return "Ключ AmneziaWG";
@@ -90,7 +147,7 @@ export function detectFormatLabel(raw: string): string | null {
 /** Hides keys, UUIDs, IPs, tokens and the Windows user name so logs are safe to share. */
 export function maskSensitive(text: string): string {
   return text
-    .replace(/(vless|vmess|trojan|ss|amneziawg|awg|wireguard|wg|vpn):\/\/\S+/gi, "$1://…")
+    .replace(/(vless|vmess|trojan|hysteria2|hy2|tuic|ss|amneziawg|awg|wireguard|wg|vpn):\/\/\S+/gi, "$1://…")
     .replace(/(https?:\/\/[^/\s]+)\/\S*/gi, "$1/…")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "••••-uuid-••••")
     .replace(/\b(?!127\.)\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?\b/g, "•.•.•.•")

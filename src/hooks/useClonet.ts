@@ -22,6 +22,7 @@ import type {
   DiscoveredApp,
   ServerProfile,
   SplitTunnelConfig,
+  SplitTunnelMode,
   SubscriptionInfo,
   VpnStatus,
 } from "../types";
@@ -45,6 +46,7 @@ export interface JournalLine {
 
 interface RulesState {
   enabled: boolean;
+  mode: SplitTunnelMode;
   apps: AppRule[];
 }
 
@@ -73,12 +75,17 @@ function loadSelected(): string | null {
   }
 }
 
+function pickDefaultServerId(servers: ServerProfile[]): string | null {
+  return (servers.find((s) => !s.unsupported_reason) ?? servers[0])?.id ?? null;
+}
+
 function loadRules(): RulesState {
   try {
     const v2 = localStorage.getItem(RULES_KEY);
     if (v2) {
       const p = JSON.parse(v2) as Partial<RulesState>;
-      return { enabled: Boolean(p.enabled), apps: Array.isArray(p.apps) ? p.apps : [] };
+      const mode: SplitTunnelMode = p.mode === "bypass" ? "bypass" : "only_proxy";
+      return { enabled: Boolean(p.enabled), mode, apps: Array.isArray(p.apps) ? p.apps : [] };
     }
     // Migrate the previous "only through VPN" list.
     const old = localStorage.getItem("clonet_split_tunnel");
@@ -93,12 +100,12 @@ function loadRules(): RulesState {
         : Array.isArray(p.apps)
           ? p.apps
           : [];
-      return { enabled: Boolean(p.enabled), apps };
+      return { enabled: Boolean(p.enabled), mode: "only_proxy", apps };
     }
   } catch {
     // ignore corrupted storage
   }
-  return { enabled: false, apps: [] };
+  return { enabled: false, mode: "only_proxy", apps: [] };
 }
 
 function loadSnow(): boolean {
@@ -196,7 +203,7 @@ export function useClonet() {
           const last = loadSelected();
           setSelectedId(
             status.active_server_id ??
-              (saved.servers.some((s) => s.id === last) ? last : (saved.servers[0]?.id ?? null))
+              (saved.servers.some((s) => s.id === last) ? last : pickDefaultServerId(saved.servers))
           );
         }
       } catch (err) {
@@ -414,7 +421,7 @@ export function useClonet() {
     try {
       const payload: SplitTunnelConfig = {
         enabled: rules.enabled,
-        mode: "only_proxy",
+        mode: rules.mode,
         apps: rules.apps,
       };
       const next = await connectVpn(selectedServer, payload);
@@ -465,14 +472,13 @@ export function useClonet() {
         const had = new Set(sub?.servers.map((s) => s.id));
         const fresh = info.servers.filter((s) => !had.has(s.id));
         setSub(info);
-        // Сразу выбираем то, что человек только что добавил.
-        setSelectedId((cur) =>
-          fresh.length > 0
-            ? fresh[0].id
-            : cur && info.servers.some((s) => s.id === cur)
-              ? cur
-              : (info.servers[0]?.id ?? null)
-        );
+        // Сразу выбираем то, что человек только что добавил (предпочитая поддерживаемые узлы).
+        setSelectedId((cur) => {
+          const preferredFresh = pickDefaultServerId(fresh);
+          if (preferredFresh) return preferredFresh;
+          if (cur && info.servers.some((s) => s.id === cur)) return cur;
+          return pickDefaultServerId(info.servers);
+        });
         const done =
           fresh.length > 0 ? `Добавлено локаций: ${fresh.length}` : "Эти подключения уже есть";
         logEvent("info", done);
@@ -496,7 +502,7 @@ export function useClonet() {
       const info = await fetchSubscription(sub.url);
       setSub(info);
       setSelectedId((cur) =>
-        cur && info.servers.some((s) => s.id === cur) ? cur : (info.servers[0]?.id ?? null)
+        cur && info.servers.some((s) => s.id === cur) ? cur : pickDefaultServerId(info.servers)
       );
       pushToast("success", "Подписка обновлена");
       logEvent("info", "Подписка обновлена");
@@ -565,7 +571,7 @@ export function useClonet() {
         if (!next) return null;
         return cur && next.servers.some((s) => s.id === cur)
           ? cur
-          : (next.servers[0]?.id ?? null);
+          : pickDefaultServerId(next.servers);
       });
       setPingMap((prev) => {
         const copy = { ...prev };
@@ -595,7 +601,7 @@ export function useClonet() {
       if (!next) return null;
       return cur && next.servers.some((s) => s.id === cur)
         ? cur
-        : (next.servers[0]?.id ?? null);
+        : pickDefaultServerId(next.servers);
     });
     logEvent("info", "Подписка удалена");
     pushToast("info", "Подписка удалена");
@@ -616,11 +622,16 @@ export function useClonet() {
     [rules, saveRules]
   );
 
+  const setRulesMode = useCallback(
+    (mode: SplitTunnelMode) => saveRules({ ...rules, mode }),
+    [rules, saveRules]
+  );
+
   const addRule = useCallback(
     (rule: AppRule) => {
       const key = (rule.path || rule.name).toLowerCase();
       if (rules.apps.some((a) => (a.path || a.name).toLowerCase() === key)) return;
-      saveRules({ enabled: true, apps: [...rules.apps, rule] });
+      saveRules({ ...rules, enabled: true, apps: [...rules.apps, rule] });
     },
     [rules, saveRules]
   );
@@ -725,6 +736,7 @@ export function useClonet() {
     rules,
     rulesActive,
     setRulesEnabled,
+    setRulesMode,
     addRule,
     removeRule,
     toggleRuleMatch,

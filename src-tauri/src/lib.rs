@@ -24,6 +24,52 @@ use tauri::{
 };
 use vpn::{ConnectionState, VpnManager, VpnStatus};
 
+const TRAY_OFF_DARK: &[u8] = include_bytes!("../icons/tray-off-dark.png");
+const TRAY_ON_DARK: &[u8] = include_bytes!("../icons/tray-on-dark.png");
+const TRAY_OFF_LIGHT: &[u8] = include_bytes!("../icons/tray-off-light.png");
+const TRAY_ON_LIGHT: &[u8] = include_bytes!("../icons/tray-on-light.png");
+
+#[cfg(target_os = "windows")]
+fn is_light_taskbar() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+    };
+
+    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == 0 && data == 1
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_light_taskbar() -> bool {
+    false
+}
+
+fn tray_icon_for(connected: bool) -> Option<tauri::image::Image<'static>> {
+    let bytes = match (connected, is_light_taskbar()) {
+        (true, false) => TRAY_ON_DARK,
+        (false, false) => TRAY_OFF_DARK,
+        (true, true) => TRAY_ON_LIGHT,
+        (false, true) => TRAY_OFF_LIGHT,
+    };
+    tauri::image::Image::from_bytes(bytes).ok()
+}
+
 struct TrayState {
     tray: TrayIcon,
     status_item: MenuItem<tauri::Wry>,
@@ -97,6 +143,9 @@ fn sync_tray_and_ui(app: &AppHandle, status: &VpnStatus) {
         let _ = ts.status_item.set_text(label);
         let _ = ts.disconnect_item.set_enabled(connected);
         let _ = ts.tray.set_tooltip(Some(tooltip));
+        if let Some(icon) = tray_icon_for(connected) {
+            let _ = ts.tray.set_icon(Some(icon));
+        }
     }
     let _ = app.emit("vpn-status-changed", status);
 }
@@ -119,7 +168,7 @@ async fn fetch_subscription(app: AppHandle, url: String) -> Result<SubscriptionI
         let dir = dir.clone();
         blocking(move || hwid::get_device_headers(&dir)).await?
     };
-    let mut info = subscription::fetch(&url, &device).await?;
+    let mut info = subscription::fetch(&url, &device, Some(&dir)).await?;
     if let Some(old) = subscription::load_saved(&dir) {
         subscription::keep_manual(&mut info, old);
     }
@@ -402,8 +451,8 @@ pub fn run() {
                     }
                 });
 
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+            if let Some(icon) = tray_icon_for(false).or_else(|| app.default_window_icon().cloned()) {
+                tray_builder = tray_builder.icon(icon);
             }
             let tray = tray_builder.build(app)?;
 

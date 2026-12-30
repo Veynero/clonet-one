@@ -52,6 +52,7 @@ export function FlagSky({ name, visible, connected }: { name: string; visible: b
           style={{ background: FALLBACK_SKY }}
         />
       </div>
+      <div className="flag-sky-aura" />
     </div>
   );
 }

@@ -3,7 +3,17 @@ import { ClipboardPaste, FileUp, Loader2 } from "lucide-react";
 import type { Clonet } from "../hooks/useClonet";
 import { detectFormatLabel } from "../lib/format";
 
-const FORMATS = ["https://подписка", "vless://", "amneziawg://", "vpn://", ".conf"];
+const FORMATS = [
+  "https://подписка",
+  "vless://",
+  "trojan://",
+  "ss://",
+  "vmess://",
+  "hy2://",
+  "tuic://",
+  "amneziawg://",
+  ".conf",
+];
 
 /** One smart input for every format: link, key, subscription URL or .conf file. */
 export function AddConnection({ c, autoFocus }: { c: Clonet; autoFocus?: boolean }) {

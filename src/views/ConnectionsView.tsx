@@ -129,10 +129,12 @@ export function ConnectionsView({ c }: { c: Clonet }) {
             {orderedServers.map((srv) => {
               const parts = splitServerName(srv.name);
               const selected = c.selectedServer?.id === srv.id;
+              const isUnsupported = Boolean(srv.unsupported_reason);
               return (
                 <li
                   key={srv.id}
-                  className={`conn-server-row${selected ? " sel" : ""}`}
+                  className={`conn-server-row${selected ? " sel" : ""}${isUnsupported ? " is-unsupported" : ""}`}
+                  title={srv.unsupported_reason ?? undefined}
                 >
                   <button
                     type="button"
@@ -146,8 +148,13 @@ export function ConnectionsView({ c }: { c: Clonet }) {
                     <span className="pick-text">
                       <span className="pick-name">{parts.title}</span>
                       <span className="oled-loc-sub">
-                        <ProtocolBadge protocol={srv.protocol} />
+                        <ProtocolBadge
+                          protocol={srv.protocol}
+                          transport={srv.transport}
+                          unsupported={isUnsupported}
+                        />
                         {srv.manual && <span className="manual-pill">Вручную</span>}
+                        {isUnsupported && <span className="unsupported-tag">Не поддерживается</span>}
                         {parts.note && <span>{parts.note}</span>}
                       </span>
                     </span>

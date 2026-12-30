@@ -48,6 +48,545 @@ pub struct SplitTunnelConfig {
     pub apps: Vec<AppRule>,
 }
 
+/// Inspects a server profile's transport name and whether the bundled sing-box core supports it.
+/// Returns `(transport, unsupported_reason)`.
+pub fn inspect_server_support(
+    protocol: &crate::subscription::ProtocolType,
+    raw: &str,
+) -> (Option<String>, Option<String>) {
+    use crate::subscription::ProtocolType;
+    match protocol {
+        ProtocolType::Amneziawg => (None, None),
+        ProtocolType::Unknown => (None, Some("Неподдерживаемый протокол".to_string())),
+        ProtocolType::Vless
+        | ProtocolType::Trojan
+        | ProtocolType::Shadowsocks
+        | ProtocolType::Vmess
+        | ProtocolType::Hysteria2
+        | ProtocolType::Tuic => {
+            let transport = extract_transport(protocol, raw);
+            let reason = uri_to_singbox_tun_json(raw, &SplitTunnelConfig::default()).err();
+            (transport, reason)
+        }
+    }
+}
+
+fn extract_transport(protocol: &crate::subscription::ProtocolType, raw: &str) -> Option<String> {
+    use crate::subscription::ProtocolType;
+    let trimmed = raw.trim();
+    match protocol {
+        ProtocolType::Vless | ProtocolType::Trojan => {
+            let url = Url::parse(trimmed).ok()?;
+            let mut net = String::new();
+            let mut header_type = String::new();
+            for (k, v) in url.query_pairs() {
+                let key = k.to_lowercase();
+                let val = v.trim().to_lowercase();
+                if key == "type" && !val.is_empty() {
+                    net = val;
+                } else if key == "headertype" && !val.is_empty() {
+                    header_type = val;
+                }
+            }
+            if net.is_empty() || net == "tcp" || net == "raw" {
+                if !header_type.is_empty() && header_type != "none" {
+                    Some("tcp+http".to_string())
+                } else {
+                    None
+                }
+            } else {
+                Some(net)
+            }
+        }
+        ProtocolType::Vmess => {
+            use base64::{engine::general_purpose, Engine as _};
+            let rest = trimmed
+                .strip_prefix("vmess://")
+                .or_else(|| trimmed.strip_prefix("VMESS://"))?;
+            let b64 = rest.trim().trim_end_matches('=');
+            let bytes = general_purpose::STANDARD_NO_PAD
+                .decode(b64)
+                .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(b64))
+                .ok()?;
+            let v: Value = serde_json::from_slice(&bytes).ok()?;
+            let net = v
+                .get("net")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let header_type = v
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if net.is_empty() || net == "tcp" || net == "raw" {
+                if header_type == "http" {
+                    Some("tcp+http".to_string())
+                } else {
+                    None
+                }
+            } else {
+                Some(net)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Converts a supported proxy URI (`vless://`, `trojan://`, `ss://`, `vmess://`,
+/// `hysteria2://`/`hy2://`, `tuic://`) into a sing-box v1.12+ TUN config JSON.
+pub fn uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let trimmed = uri.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("vless://") {
+        vless_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else if lower.starts_with("trojan://") {
+        trojan_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else if lower.starts_with("ss://") {
+        ss_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else if lower.starts_with("vmess://") {
+        vmess_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else if lower.starts_with("hysteria2://") || lower.starts_with("hy2://") {
+        hysteria2_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else if lower.starts_with("tuic://") {
+        tuic_uri_to_singbox_tun_json(trimmed, split_tunnel)
+    } else {
+        Err("Неподдерживаемая ссылка протокола".to_string())
+    }
+}
+
+fn apply_tls_params(
+    params: &HashMap<String, String>,
+    allow_reality: bool,
+    default_alpn: Option<&[&str]>,
+) -> Result<Value, String> {
+    let mut tls = json!({ "enabled": true });
+    if let Some(sni) = params
+        .get("sni")
+        .or_else(|| params.get("servername"))
+        .or_else(|| params.get("peer"))
+    {
+        tls["server_name"] = json!(sni);
+    }
+    let security = params
+        .get("security")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "tls".to_string());
+    let fp = params
+        .get("fp")
+        .map(String::as_str)
+        .or((allow_reality && security == "reality").then_some("chrome"));
+    if let Some(fp) = fp {
+        tls["utls"] = json!({
+            "enabled": true,
+            "fingerprint": fp
+        });
+    }
+    let insecure = ["allowinsecure", "insecure"]
+        .iter()
+        .filter_map(|k| params.get(*k))
+        .any(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if insecure && security != "reality" {
+        tls["insecure"] = json!(true);
+    }
+    if allow_reality && security == "reality" {
+        let mut reality = json!({ "enabled": true });
+        let pbk = params
+            .get("pbk")
+            .ok_or_else(|| "В ссылке Reality нет публичного ключа (pbk)".to_string())?;
+        reality["public_key"] = json!(pbk);
+        if let Some(sid) = params.get("sid") {
+            reality["short_id"] = json!(sid);
+        }
+        tls["reality"] = reality;
+    } else if let Some(alpn) = params.get("alpn") {
+        let list: Vec<&str> = alpn
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !list.is_empty() {
+            tls["alpn"] = json!(list);
+        }
+    } else if let Some(alpn) = default_alpn {
+        tls["alpn"] = json!(alpn);
+    }
+    Ok(tls)
+}
+
+fn apply_transport(
+    proxy: &mut Value,
+    network: &str,
+    params: &HashMap<String, String>,
+) -> Result<(), String> {
+    match network {
+        "ws" => {
+            let mut transport = json!({ "type": "ws" });
+            if let Some(path) = params.get("path") {
+                let (clean, query) = path.split_once('?').unwrap_or((path.as_str(), ""));
+                let early = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("ed="))
+                    .and_then(|v| v.parse::<u32>().ok());
+                if let Some(size) = early {
+                    transport["path"] = json!(clean);
+                    transport["max_early_data"] = json!(size);
+                    transport["early_data_header_name"] = json!("Sec-WebSocket-Protocol");
+                } else {
+                    transport["path"] = json!(path);
+                }
+            }
+            if let Some(h) = params.get("host") {
+                transport["headers"] = json!({ "Host": h });
+            }
+            proxy["transport"] = transport;
+        }
+        "grpc" => {
+            let mut transport = json!({ "type": "grpc" });
+            if let Some(sn) = params.get("servicename") {
+                transport["service_name"] = json!(sn);
+            }
+            proxy["transport"] = transport;
+        }
+        "httpupgrade" => {
+            let mut transport = json!({ "type": "httpupgrade" });
+            if let Some(path) = params.get("path") {
+                transport["path"] = json!(path);
+            }
+            if let Some(h) = params.get("host") {
+                transport["host"] = json!(h);
+            }
+            proxy["transport"] = transport;
+        }
+        "http" | "h2" => {
+            let mut transport = json!({ "type": "http" });
+            if let Some(path) = params.get("path") {
+                transport["path"] = json!(path);
+            }
+            if let Some(h) = params.get("host") {
+                let hosts: Vec<&str> = h.split(',').map(str::trim).collect();
+                transport["host"] = json!(hosts);
+            }
+            proxy["transport"] = transport;
+        }
+        "tcp" | "raw" | "" => {
+            if params.get("headertype").is_some_and(|h| h != "none") {
+                return Err("Маскировка TCP под HTTP не поддерживается ядром".to_string());
+            }
+        }
+        other => {
+            return Err(format!("Транспорт {other} не поддерживается ядром sing-box"));
+        }
+    }
+    Ok(())
+}
+
+pub fn trojan_uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let url = Url::parse(uri.trim()).map_err(|e| format!("Некорректная Trojan ссылка: {e}"))?;
+    if url.scheme() != "trojan" {
+        return Err("Ожидалась ссылка с протоколом trojan://".to_string());
+    }
+    let password = crate::subscription::percent_decode(url.username());
+    if password.is_empty() {
+        return Err("В Trojan ссылке отсутствует пароль".to_string());
+    }
+    let host = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "В Trojan ссылке отсутствует адрес сервера".to_string())?
+        .trim_matches(|c| c == '[' || c == ']');
+    let port = url.port().unwrap_or(443);
+
+    let params: HashMap<String, String> = url
+        .query_pairs()
+        .map(|(k, v)| (k.to_lowercase(), v.trim().to_string()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+
+    let mut proxy = json!({
+        "type": "trojan",
+        "tag": "proxy",
+        "server": host,
+        "server_port": port,
+        "password": password,
+    });
+
+    let security = params
+        .get("security")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "tls".to_string());
+    if security != "none" {
+        proxy["tls"] = apply_tls_params(&params, false, None)?;
+    }
+
+    let network = params
+        .get("type")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "tcp".to_string());
+    apply_transport(&mut proxy, &network, &params)?;
+
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
+pub fn ss_uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let trimmed = uri.trim();
+    let rest = trimmed
+        .strip_prefix("ss://")
+        .or_else(|| trimmed.strip_prefix("SS://"))
+        .ok_or_else(|| "Ожидалась ссылка с протоколом ss://".to_string())?;
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag).trim();
+
+    let (userinfo, hostport) = if let Some((u, h)) = no_query.rsplit_once('@') {
+        let decoded_user = if u.contains(':') {
+            crate::subscription::percent_decode(u)
+        } else {
+            let clean_u = crate::subscription::percent_decode(u);
+            crate::awg::decode_base64_any(&clean_u)
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or(clean_u)
+        };
+        (decoded_user, h.to_string())
+    } else {
+        let decoded = crate::awg::decode_base64_any(no_query)
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| "Некорректная ссылка Shadowsocks (ss://)".to_string())?;
+        let (u, h) = decoded
+            .rsplit_once('@')
+            .ok_or_else(|| "В Shadowsocks ссылке отсутствует адрес сервера".to_string())?;
+        (u.to_string(), h.to_string())
+    };
+
+    let (method, password) = userinfo
+        .split_once(':')
+        .ok_or_else(|| "В Shadowsocks ссылке не указаны метод шифрования и пароль".to_string())?;
+    let method = method.trim();
+    if method.is_empty() || password.is_empty() {
+        return Err("В Shadowsocks ссылке пустой метод шифрования или пароль".to_string());
+    }
+
+    let (host, port_str) = hostport
+        .trim()
+        .rsplit_once(':')
+        .ok_or_else(|| "В Shadowsocks ссылке отсутствует порт".to_string())?;
+    let host = host.trim().trim_matches(|c| c == '[' || c == ']');
+    let port: u16 = port_str
+        .trim()
+        .parse()
+        .map_err(|_| "В Shadowsocks ссылке некорректный порт".to_string())?;
+    if host.is_empty() {
+        return Err("В Shadowsocks ссылке отсутствует адрес сервера".to_string());
+    }
+
+    let proxy = json!({
+        "type": "shadowsocks",
+        "tag": "proxy",
+        "server": host,
+        "server_port": port,
+        "method": method,
+        "password": password,
+    });
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
+pub fn vmess_uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let trimmed = uri.trim();
+    let rest = trimmed
+        .split_once("://")
+        .map(|(_, r)| r)
+        .ok_or_else(|| "Ожидалась ссылка с протоколом vmess://".to_string())?;
+    let b64 = rest.split('#').next().unwrap_or(rest).trim();
+    let decoded = crate::awg::decode_base64_any(b64)
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(|| "Некорректная base64-кодировка VMess ссылки".to_string())?;
+    let v: Value = serde_json::from_str(decoded.trim())
+        .map_err(|e| format!("Некорректный JSON внутри VMess ссылки: {e}"))?;
+
+    let str_field = |k: &str| -> String {
+        v.get(k)
+            .and_then(|x| match x {
+                Value::String(s) => Some(s.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+
+    let host = str_field("add");
+    if host.is_empty() {
+        return Err("В VMess ссылке отсутствует адрес сервера (add)".to_string());
+    }
+    let port: u16 = str_field("port")
+        .parse()
+        .map_err(|_| "В VMess ссылке некорректный порт".to_string())?;
+    let uuid = str_field("id");
+    if uuid.is_empty() {
+        return Err("В VMess ссылке отсутствует UUID (id)".to_string());
+    }
+    let alter_id: u32 = str_field("aid").parse().unwrap_or(0);
+    let security = {
+        let s = str_field("scy");
+        if s.is_empty() {
+            "auto".to_string()
+        } else {
+            s
+        }
+    };
+
+    let mut proxy = json!({
+        "type": "vmess",
+        "tag": "proxy",
+        "server": host.trim_matches(|c| c == '[' || c == ']'),
+        "server_port": port,
+        "uuid": uuid,
+        "security": security,
+        "alter_id": alter_id,
+    });
+
+    let mut params = HashMap::new();
+    for (from, to) in [
+        ("sni", "sni"),
+        ("fp", "fp"),
+        ("alpn", "alpn"),
+        ("host", "host"),
+        ("path", "path"),
+    ] {
+        let val = str_field(from);
+        if !val.is_empty() {
+            params.insert(to.to_string(), val);
+        }
+    }
+    if str_field("tls").eq_ignore_ascii_case("tls") {
+        proxy["tls"] = apply_tls_params(&params, false, None)?;
+    }
+    let network = {
+        let n = str_field("net").to_lowercase();
+        if n.is_empty() { "tcp".to_string() } else { n }
+    };
+    let hdr_type = str_field("type");
+    if !hdr_type.is_empty() && hdr_type != "none" {
+        params.insert("headertype".to_string(), hdr_type);
+    }
+    if network == "grpc" {
+        let path = str_field("path");
+        if !path.is_empty() {
+            params.insert("servicename".to_string(), path);
+        }
+    }
+    apply_transport(&mut proxy, &network, &params)?;
+
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
+pub fn hysteria2_uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let url = Url::parse(uri.trim()).map_err(|e| format!("Некорректная Hysteria2 ссылка: {e}"))?;
+    if !matches!(url.scheme(), "hysteria2" | "hy2") {
+        return Err("Ожидалась ссылка hysteria2:// или hy2://".to_string());
+    }
+    let password = crate::subscription::percent_decode(url.username());
+    if password.is_empty() {
+        return Err("В Hysteria2 ссылке отсутствует пароль".to_string());
+    }
+    let host = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "В Hysteria2 ссылке отсутствует адрес сервера".to_string())?
+        .trim_matches(|c| c == '[' || c == ']');
+    let port = url.port().unwrap_or(443);
+
+    let params: HashMap<String, String> = url
+        .query_pairs()
+        .map(|(k, v)| (k.to_lowercase(), v.trim().to_string()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+
+    let mut proxy = json!({
+        "type": "hysteria2",
+        "tag": "proxy",
+        "server": host,
+        "server_port": port,
+        "password": password,
+        "tls": apply_tls_params(&params, false, None)?,
+    });
+
+    if let Some(obfs) = params.get("obfs") {
+        if obfs.eq_ignore_ascii_case("salamander") {
+            let obfs_pw = params
+                .get("obfs-password")
+                .ok_or_else(|| "В Hysteria2 ссылке не указан obfs-password".to_string())?;
+            proxy["obfs"] = json!({
+                "type": "salamander",
+                "password": obfs_pw,
+            });
+        }
+    }
+
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
+pub fn tuic_uri_to_singbox_tun_json(
+    uri: &str,
+    split_tunnel: &SplitTunnelConfig,
+) -> Result<String, String> {
+    let url = Url::parse(uri.trim()).map_err(|e| format!("Некорректная TUIC ссылка: {e}"))?;
+    if url.scheme() != "tuic" {
+        return Err("Ожидалась ссылка с протоколом tuic://".to_string());
+    }
+    let uuid = crate::subscription::percent_decode(url.username());
+    let password = url
+        .password()
+        .map(crate::subscription::percent_decode)
+        .unwrap_or_default();
+    if uuid.is_empty() {
+        return Err("В TUIC ссылке отсутствует UUID".to_string());
+    }
+    let host = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "В TUIC ссылке отсутствует адрес сервера".to_string())?
+        .trim_matches(|c| c == '[' || c == ']');
+    let port = url.port().unwrap_or(443);
+
+    let params: HashMap<String, String> = url
+        .query_pairs()
+        .map(|(k, v)| (k.to_lowercase(), v.trim().to_string()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+
+    let mut proxy = json!({
+        "type": "tuic",
+        "tag": "proxy",
+        "server": host,
+        "server_port": port,
+        "uuid": uuid,
+        "password": password,
+        "congestion_control": params.get("congestion_control").map(String::as_str).unwrap_or("bbr"),
+        "tls": apply_tls_params(&params, false, Some(&["h3"]))?,
+    });
+    if let Some(mode) = params.get("udp_relay_mode") {
+        proxy["udp_relay_mode"] = json!(mode);
+    }
+
+    build_singbox_tun_json(proxy, split_tunnel, &[])
+}
+
 /// Converts a `vless://uuid@host:port?...#name` URI into a sing-box v1.12+ TUN config JSON
 /// with native Windows per-app split tunneling via `process_path` and `process_name`.
 pub fn vless_uri_to_singbox_tun_json(
@@ -396,8 +935,8 @@ fn build_singbox_tun_json(
     }
 
     let mut final_outbound = "proxy";
-    // Через SOCKS5 надёжен только TCP, поэтому и DNS отправляем по TCP.
-    let dns_type = if proxy["type"] == "socks" { "tcp" } else { "udp" };
+    // TCP DNS works reliably both over SOCKS5 (AWG router) and on nodes that block UDP-53.
+    let dns_type = "tcp";
 
     if split_tunnel.enabled && !split_tunnel.apps.is_empty() {
         let mut processes: Vec<String> = Vec::new();
@@ -494,8 +1033,12 @@ mod tests {
 
     const ID: &str = "00000000-0000-0000-0000-000000000000";
 
+    fn split_with_mode(mode: SplitTunnelMode, apps: Vec<AppRule>) -> SplitTunnelConfig {
+        SplitTunnelConfig { enabled: !apps.is_empty(), mode, apps }
+    }
+
     fn split(apps: Vec<AppRule>) -> SplitTunnelConfig {
-        SplitTunnelConfig { enabled: !apps.is_empty(), mode: SplitTunnelMode::OnlyProxy, apps }
+        split_with_mode(SplitTunnelMode::OnlyProxy, apps)
     }
 
     fn app(name: &str, path: &str, match_mode: AppMatchMode) -> AppRule {
@@ -564,5 +1107,71 @@ mod tests {
         crate::guard::check_awg(&conf, Some("127.0.0.1:47895")).unwrap();
         assert!(conf.contains("MTU = 1280"));
         assert!(!strip_scripts(src).contains("PostUp"));
+    }
+
+    #[test]
+    fn extra_protocol_builders_pass_guard() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let s = split(vec![]);
+        verify(&uri_to_singbox_tun_json("trojan://pw@a.com:443?sni=a.com&type=ws&path=/ws", &s).unwrap());
+        verify(&uri_to_singbox_tun_json(&format!("ss://{}@a.com:8388#nl", STANDARD.encode("aes-256-gcm:pw")), &s).unwrap());
+        verify(&uri_to_singbox_tun_json(&format!("ss://{}", STANDARD.encode("chacha20-ietf-poly1305:pw@a.com:9000")), &s).unwrap());
+        let vmess_json = r#"{"v":"2","ps":"de","add":"a.com","port":"443","id":"00000000-0000-0000-0000-000000000000","aid":"0","scy":"auto","net":"ws","host":"a.com","path":"/v","tls":"tls","sni":"a.com"}"#;
+        verify(&uri_to_singbox_tun_json(&format!("vmess://{}", STANDARD.encode(vmess_json.as_bytes())), &s).unwrap());
+        verify(&uri_to_singbox_tun_json("hysteria2://pw@a.com:443?sni=a.com&obfs=salamander&obfs-password=opw", &s).unwrap());
+        verify(&uri_to_singbox_tun_json("hy2://pw@a.com:8443?insecure=1", &s).unwrap());
+        verify(&uri_to_singbox_tun_json(&format!("tuic://{ID}:pw@a.com:443?sni=a.com&congestion_control=bbr"), &s).unwrap());
+    }
+
+    #[test]
+    fn dns_uses_tcp_and_split_modes() {
+        let apps = vec![app("chrome.exe", "", AppMatchMode::Name)];
+        let only_json = vless_uri_to_singbox_tun_json(
+            &format!("vless://{ID}@a.com:443?security=tls"),
+            &split_with_mode(SplitTunnelMode::OnlyProxy, apps.clone()),
+        )
+        .unwrap();
+        verify(&only_json);
+        let only_cfg: Value = serde_json::from_str(&only_json).unwrap();
+        assert_eq!(only_cfg["dns"]["servers"][0]["type"], "tcp");
+        assert_eq!(only_cfg["route"]["final"], "direct");
+        assert_eq!(only_cfg["route"]["rules"].as_array().unwrap().last().unwrap()["outbound"], "proxy");
+
+        let bypass_json = vless_uri_to_singbox_tun_json(
+            &format!("vless://{ID}@a.com:443?security=tls"),
+            &split_with_mode(SplitTunnelMode::Bypass, apps),
+        )
+        .unwrap();
+        verify(&bypass_json);
+        let bypass_cfg: Value = serde_json::from_str(&bypass_json).unwrap();
+        assert_eq!(bypass_cfg["dns"]["servers"][0]["type"], "tcp");
+        assert_eq!(bypass_cfg["route"]["final"], "proxy");
+        assert_eq!(bypass_cfg["route"]["rules"].as_array().unwrap().last().unwrap()["outbound"], "direct");
+    }
+
+    #[test]
+    fn inspect_server_support_detects_xhttp_and_valid_transports() {
+        use crate::subscription::ProtocolType;
+        let (tr, err) = inspect_server_support(
+            &ProtocolType::Vless,
+            &format!("vless://{ID}@a.com:443?security=tls&type=xhttp&path=/x"),
+        );
+        assert_eq!(tr.as_deref(), Some("xhttp"));
+        assert!(err.as_deref().unwrap_or("").contains("xhttp"));
+
+        let (tr_grpc, err_grpc) = inspect_server_support(
+            &ProtocolType::Vless,
+            &format!("vless://{ID}@a.com:443?security=tls&type=grpc&serviceName=s"),
+        );
+        assert_eq!(tr_grpc.as_deref(), Some("grpc"));
+        assert!(err_grpc.is_none());
+
+        let (tr_tcp, err_tcp) = inspect_server_support(
+            &ProtocolType::Vless,
+            &format!("vless://{ID}@a.com:443?security=reality&pbk=jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0&type=tcp"),
+        );
+        assert!(tr_tcp.is_none());
+        assert!(err_tcp.is_none());
     }
 }

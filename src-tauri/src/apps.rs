@@ -41,7 +41,7 @@ function Add-AppItem([string]$label, [string]$rawPath, [bool]$running) {
     if ($p -notmatch '\.exe$') { return }
     $key = $p.ToLowerInvariant()
     if ($key -match '\\windows\\(system32|syswow64|winsxs)\\') { return }
-    if ($key -match 'unins|uninstall|setup\.exe$|updater|crashhandler|vc_redist') { return }
+    if ($key -match 'unins|uninstall|setup\.exe$|updater|\\update\.exe$|crashhandler|vc_redist') { return }
     if ($seen.ContainsKey($key)) {
         if ($running) { $seen[$key].running = $true }
         return
@@ -119,7 +119,18 @@ foreach ($dir in $startMenuDirs) {
     if (Test-Path $dir) {
         Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                $target = $wsh.CreateShortcut($_.FullName).TargetPath
+                $lnk = $wsh.CreateShortcut($_.FullName)
+                $target = $lnk.TargetPath
+                if ($target -and $target -match '\\Update\.exe$' -and $lnk.Arguments -match '--processStart\s+"?([^"\s]+\.exe)"?') {
+                    $realExeName = $Matches[1]
+                    $updateDir = Split-Path $target -Parent
+                    $resolved = Get-ChildItem -Path $updateDir -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
+                        Sort-Object Name -Descending |
+                        ForEach-Object { Join-Path $_.FullName $realExeName } |
+                        Where-Object { Test-Path $_ } |
+                        Select-Object -First 1
+                    if ($resolved) { $target = $resolved }
+                }
                 if ($target -and $target -match '\.exe$') {
                     Add-AppItem $_.BaseName $target $false
                 }
