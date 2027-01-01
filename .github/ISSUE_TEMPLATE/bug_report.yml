@@ -1,0 +1,58 @@
+name: Bug report
+description: Сообщить об ошибке в Clonet One / Report a bug in Clonet One
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за баг-репорт! Ключи, UUID, токены подписок и IP-адреса **автоматически скрываются** при копировании из «Настройки → Диагностический журнал».
+
+  - type: input
+    id: version
+    attributes:
+      label: Версия Clonet One / Version
+      placeholder: "0.5.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Протокол / Protocol
+      options:
+        - VLESS
+        - AmneziaWG
+        - Hysteria2
+        - Trojan
+        - Shadowsocks
+        - VMess
+        - TUIC
+        - Другое / Other
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Версия Windows / Windows version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание и шаги воспроизведения / Description & steps to reproduce
+      placeholder: "Что делали, что ожидали и что произошло..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Диагностический журнал / Diagnostic log
+      description: "Скопируйте из «Настройки → Диагностический журнал» (секреты маскируются автоматически)."
+      render: text
+    validations:
+      required: false

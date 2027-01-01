@@ -21,7 +21,7 @@ function isTauri(): boolean {
 const DEMO_SUBSCRIPTION: SubscriptionInfo = {
   id: "sub-demo-1",
   url: "https://example.invalid/incy/s/demo",
-  title: "Clonet.vpn",
+  title: "Clonet Demo",
   is_active: true,
   is_unlimited: true,
   expire_timestamp: null,
@@ -35,17 +35,6 @@ const DEMO_SUBSCRIPTION: SubscriptionInfo = {
   hwid: "demo-win-hwid-preview",
   servers: [
     {
-      id: "demo-awg-1",
-      name: "Эстония · AmneziaWG",
-      country: "Эстония",
-      protocol: "amneziawg",
-      address: "0.0.0.0",
-      port: 51820,
-      raw: "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nJc = 4\nJmin = 40\nJmax = 70\n",
-      provider_id: "sub-demo-1",
-      provider_title: "Clonet.vpn",
-    },
-    {
       id: "demo-vless-1",
       name: "Нидерланды · VLESS",
       country: "Нидерланды",
@@ -54,7 +43,51 @@ const DEMO_SUBSCRIPTION: SubscriptionInfo = {
       port: 443,
       raw: "vless://00000000-0000-0000-0000-000000000000@nl.example.invalid:443?security=reality#NL",
       provider_id: "sub-demo-1",
-      provider_title: "Clonet.vpn",
+      provider_title: "Clonet Demo",
+    },
+    {
+      id: "demo-awg-1",
+      name: "Эстония · AmneziaWG",
+      country: "Эстония",
+      protocol: "amneziawg",
+      address: "0.0.0.0",
+      port: 51820,
+      raw: "[Interface]\nPrivateKey = DEMO\nAddress = 10.8.1.2/32\nJc = 4\nJmin = 40\nJmax = 70\n",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet Demo",
+    },
+    {
+      id: "demo-hy2-1",
+      name: "Германия · Hysteria2",
+      country: "Германия",
+      protocol: "hysteria2",
+      address: "de.example.invalid",
+      port: 443,
+      raw: "hysteria2://demo@de.example.invalid:443/#DE",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet Demo",
+    },
+    {
+      id: "demo-trojan-1",
+      name: "Финляндия · Trojan",
+      country: "Финляндия",
+      protocol: "trojan",
+      address: "fi.example.invalid",
+      port: 443,
+      raw: "trojan://demo@fi.example.invalid:443/#FI",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet Demo",
+    },
+    {
+      id: "demo-tuic-1",
+      name: "Швеция · TUIC",
+      country: "Швеция",
+      protocol: "tuic",
+      address: "se.example.invalid",
+      port: 443,
+      raw: "tuic://00000000-0000-0000-0000-000000000000:demo@se.example.invalid:443/#SE",
+      provider_id: "sub-demo-1",
+      provider_title: "Clonet Demo",
     },
   ],
   raw_amnezia_configs: [
@@ -66,6 +99,9 @@ const DEMO_SUBSCRIPTION: SubscriptionInfo = {
   ],
   fetched_at: Date.now(),
 };
+
+let demoRx = 148_900_000;
+let demoTx = 24_600_000;
 
 export async function getHwid(): Promise<string> {
   if (!isTauri()) return "demo-win-hwid-preview";
@@ -146,7 +182,8 @@ export async function connectVpn(
       active_server_id: server.id,
       active_server_name: server.name,
       active_protocol: server.protocol,
-      message: "Демо-режим (в окне браузера без ядра)",
+      message: null,
+      connected_at: Date.now() - 842_000,
     };
   }
   return invoke<VpnStatus>("connect_vpn", { server, splitTunnel });
@@ -156,16 +193,28 @@ export async function discoverApps(): Promise<DiscoveredApp[]> {
   if (!isTauri()) {
     return [
       {
-        label: "Vivaldi",
-        name: "vivaldi.exe",
-        path: "C:\\Users\\User\\AppData\\Local\\Vivaldi\\Application\\vivaldi.exe",
-        running: true,
-      },
-      {
         label: "Discord",
         name: "Discord.exe",
         path: "C:\\Users\\User\\AppData\\Local\\Discord\\app-1.0.9163\\Discord.exe",
         running: true,
+      },
+      {
+        label: "Telegram",
+        name: "Telegram.exe",
+        path: "C:\\Users\\User\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe",
+        running: true,
+      },
+      {
+        label: "Google Chrome",
+        name: "chrome.exe",
+        path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        running: true,
+      },
+      {
+        label: "Vivaldi",
+        name: "vivaldi.exe",
+        path: "C:\\Users\\User\\AppData\\Local\\Vivaldi\\Application\\vivaldi.exe",
+        running: false,
       },
       {
         label: "Steam",
@@ -206,7 +255,7 @@ export async function onVpnStatusChanged(
 
 export async function pingActiveTunnel(): Promise<number | null> {
   if (!isTauri()) {
-    return null;
+    return 28;
   }
   return invoke<number | null>("ping_active_tunnel");
 }
@@ -214,8 +263,7 @@ export async function pingActiveTunnel(): Promise<number | null> {
 /** Внешний IP через туннель (запрос делает само приложение, а не окно). */
 export async function getExternalIp(): Promise<string> {
   if (!isTauri()) {
-    const res = await fetch("https://api.ipify.org");
-    return (await res.text()).trim();
+    return "198.51.100.42";
   }
   return invoke<string>("get_external_ip");
 }
@@ -232,7 +280,15 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function getTraffic(): Promise<TrafficSample | null> {
-  if (!isTauri()) return null;
+  if (!isTauri()) {
+    demoRx += 6_400_000;
+    demoTx += 850_000;
+    return {
+      rx_bytes: demoRx,
+      tx_bytes: demoTx,
+      adapter_found: true,
+    };
+  }
   return invoke<TrafficSample>("get_traffic");
 }
 
